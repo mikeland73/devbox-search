@@ -462,6 +462,11 @@ export interface CheckRow {
   committedAt: Date;
   importedAt: Date;
   buildFailedAt: Date | null;
+  /**
+   * build_checked_at as Postgres printed it when the row was read, so the
+   * write can tell whether another check-builds run wrote in between.
+   */
+  checkedAtText: string | null;
 }
 
 /**
@@ -492,7 +497,10 @@ export class BuildChecker {
     const cached = await cachePresence(this.cache, row.storeHash);
     if (cached === "present") return "cached";
     if (cached === "unknown") return "inconclusive";
-    if (this.now() - row.committedAt.getTime() > this.hydraLookbackDays * 86_400_000) return "not-asked";
+    // A marked row is always asked: skipping Hydra would clear the mark
+    // without anything having shown the build is fixed.
+    const old = this.now() - row.committedAt.getTime() > this.hydraLookbackDays * 86_400_000;
+    if (old && row.buildFailedAt === null) return "not-asked";
 
     const verdict = await hydraVerdict(this.hydra, row.attrPath, row.system, row.outPath);
     if (verdict === "failed") return "failed";
@@ -515,7 +523,8 @@ export const LOCK_TRY = "SELECT pg_try_advisory_xact_lock(hashtext('devbox-searc
 
 const ROW_COLUMNS = `
   va.id, va.commit_seq, va.store_hash, coalesce(va.outputs->0->>'path', '') AS out_path, va.attr_path, va.system,
-  c.hash AS commit_hash, c.committed_at, c.imported_at, va.build_failed_at
+  c.hash AS commit_hash, c.committed_at, c.imported_at, va.build_failed_at,
+  va.build_checked_at::text AS checked_at_text
 `;
 
 /** $1 days. The lowest seq imported in the last $1 days (int max when none). */
@@ -565,17 +574,22 @@ export const RECHECK_ROWS = `
 `;
 
 /**
- * $1 ids, $2 store hashes, $3 failed flags. Only where the store path is
- * still the one that was checked: an import that replaced it meanwhile has
- * already cleared the row for a fresh check. A row that stays failed keeps
- * the time it was first marked.
+ * $1 ids, $2 store hashes, $3 failed flags, $4 build_checked_at as read
+ * (text, null for never checked). Only where the row is as it was read:
+ * the same store path (an import that replaced it has already cleared the
+ * row for a fresh check), and no other check-builds run has written since
+ * (the hourly backfill and the index workflow's run can overlap, and the
+ * one that asked first must not overwrite the newer answer). A skipped row
+ * keeps the newer verdict. A row that stays failed keeps the time it was
+ * first marked.
  */
 export const WRITE_VERDICTS = `
   UPDATE variants va SET
     build_checked_at = now(),
     build_failed_at = CASE WHEN d.failed THEN coalesce(va.build_failed_at, now()) END
-  FROM unnest($1::int[], $2::text[], $3::bool[]) AS d(id, store_hash, failed)
+  FROM unnest($1::int[], $2::text[], $3::bool[], $4::text[]) AS d(id, store_hash, failed, checked_at)
   WHERE va.id = d.id AND va.store_hash = d.store_hash
+    AND va.build_checked_at::text IS NOT DISTINCT FROM d.checked_at
 `;
 
 export interface BuildCheckDb {
@@ -631,6 +645,7 @@ interface RawRow {
   committed_at: Date | string;
   imported_at: Date | string;
   build_failed_at: Date | string | null;
+  checked_at_text: string | null;
 }
 
 function toCheckRow(r: RawRow): CheckRow {
@@ -644,6 +659,7 @@ function toCheckRow(r: RawRow): CheckRow {
     committedAt: new Date(r.committed_at),
     importedAt: new Date(r.imported_at),
     buildFailedAt: r.build_failed_at === null ? null : new Date(r.build_failed_at),
+    checkedAtText: r.checked_at_text,
   };
 }
 
@@ -744,6 +760,7 @@ export async function runBuildCheck(
           verdicts.map((v) => v.row.id),
           verdicts.map((v) => v.row.storeHash),
           verdicts.map((v) => v.failed),
+          verdicts.map((v) => v.row.checkedAtText),
         ]);
         await db.query("COMMIT");
         stats.written += verdicts.length;

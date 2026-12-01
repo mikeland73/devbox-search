@@ -195,7 +195,9 @@ describe("hydraVerdict", () => {
 });
 
 describe("BuildChecker", () => {
-  const row = (overrides: Partial<{ importedAt: Date; committedAt: Date; outPath: string }> = {}) => ({
+  const row = (
+    overrides: Partial<{ importedAt: Date; committedAt: Date; outPath: string; buildFailedAt: Date }> = {},
+  ) => ({
     id: 1,
     storeHash: HASH,
     outPath: overrides.outPath ?? OUT,
@@ -204,7 +206,8 @@ describe("BuildChecker", () => {
     commitHash: "332be32d7d0c" + "0".repeat(28),
     committedAt: overrides.committedAt ?? overrides.importedAt ?? new Date(0),
     importedAt: overrides.importedAt ?? new Date(0),
-    buildFailedAt: null,
+    buildFailedAt: overrides.buildFailedAt ?? null,
+    checkedAtText: null,
   });
 
   function checker(route: Route, listed: string[] | null = null) {
@@ -255,6 +258,12 @@ describe("BuildChecker", () => {
     const old = new Date(h.now() - 120 * 86_400_000);
     expect(await c.check(row({ importedAt: old, committedAt: old }))).toBe("not-asked");
     expect(h.calls.some((u) => u.includes("hydra"))).toBe(false);
+  });
+
+  test("a marked row is asked about even past the lookback, so its mark isn't dropped unproven", async () => {
+    const { c } = checker(cacheThen(404, hydraRoute([failedBuild], { 354498752: detail(2, OUT) })));
+    const old = new Date(-120 * 86_400_000);
+    expect(await c.check(row({ importedAt: old, committedAt: old, buildFailedAt: old }))).toBe("failed");
   });
 
   test("a variant with no output path is never judged", async () => {

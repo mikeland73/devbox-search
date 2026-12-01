@@ -1044,8 +1044,18 @@ describe("build status (check-builds)", () => {
   test("a verdict for a store path an import has since replaced is not written", async () => {
     await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
     const [variant] = await rows<{ id: number }>(`SELECT id FROM variants`);
-    await db.query(WRITE_VERDICTS, [[variant!.id], ["n".repeat(32)], [true]]);
+    await db.query(WRITE_VERDICTS, [[variant!.id], ["n".repeat(32)], [true], [null]]);
     expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: false }]);
+  });
+
+  test("a verdict read before another run wrote is not written over the newer one", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    const [variant] = await rows<{ id: number }>(`SELECT id FROM variants`);
+    // Another run cleared the row after this one read it (checked_at null).
+    await db.query(WRITE_VERDICTS, [[variant!.id], [HADOLINT], [false], [null]]);
+    // This run's stale "failed", read when the row was unchecked, is dropped.
+    await db.query(WRITE_VERDICTS, [[variant!.id], [HADOLINT], [true], [null]]);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: true }]);
   });
 
   test("waits for an import holding the index lock, then writes", async () => {
