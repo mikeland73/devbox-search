@@ -178,6 +178,15 @@ describe("hydraVerdict", () => {
     expect(await hydraVerdict(hydra, "hadolint", "x86_64-linux", OUT)).toBe("unknown");
   });
 
+  test("error pages served with status 200 trip the breaker", async () => {
+    const h = harness(() => new Response("<html>challenge</html>", { status: 200 }));
+    const hydra = new HttpService({ name: "hydra", minIntervalMs: 0, breakAfter: 2 }, h.deps);
+    for (const job of ["a", "b", "c"]) expect(await hydraVerdict(hydra, job, "x86_64-linux", OUT)).toBe("unknown");
+    expect(hydra.disabled).toBe(true);
+    expect(h.calls).toHaveLength(2);
+    expect(h.warnings.some((w) => w.includes("unreadable JSON"))).toBe(true);
+  });
+
   test("garbage instead of a build list is inconclusive", async () => {
     const h = harness(() => new Response("<html>challenge</html>", { status: 200 }));
     const hydra = new HttpService({ name: "hydra", minIntervalMs: 0 }, h.deps);

@@ -211,17 +211,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node packages/indexer/dist/cli.js import --dir evals
 
-      # Marks variants Hydra failed to build (buildCheck.ts, #120). Trouble
-      # with Hydra or the cache only warns: those rows stay unchecked and the
-      # next run asks again. A database error still fails the step.
-      - name: Check builds
-        timeout-minutes: 30
-        env:
-          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
-          # build-check.yml documents this; empty means 1.
-          BUILD_CHECK_SPEED: ${{ vars.BUILD_CHECK_SPEED }}
-        run: node packages/indexer/dist/cli.js check-builds --max-minutes 20
-
       - name: Summary
         if: always()
         run: node packages/indexer/dist/cli.js status >> "$GITHUB_STEP_SUMMARY"
@@ -233,3 +222,31 @@ jobs:
         run: |
           echo "::error::one or more evals failed; whatever landed was imported and discover re-lists the rest tomorrow"
           exit 1
+
+  # Marks variants Hydra failed to build (buildCheck.ts, #120): the new
+  # variants of whatever was just imported, rows earlier runs left unchecked,
+  # and re-checks of recent marks. Its own job so it also runs on days with
+  # nothing to import (when `import` is skipped), and after a failed import,
+  # which leaves earlier rows to check. Trouble with Hydra or the cache only
+  # warns: those rows stay unchecked and the next run asks again. A database
+  # error still fails the job.
+  check-builds:
+    needs: [discover, import]
+    if: always() && needs.discover.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - name: Check builds
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+          # build-check.yml documents this; empty means 1.
+          BUILD_CHECK_SPEED: ${{ vars.BUILD_CHECK_SPEED }}
+        run: node packages/indexer/dist/cli.js check-builds --max-minutes 20
