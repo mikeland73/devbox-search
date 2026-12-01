@@ -64,6 +64,13 @@
       "when": 1796112257846,
       "tag": "0008_prerelease_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796113925553,
+      "tag": "0009_prerelease_bare_letters",
+      "breakpoints": true
     }
   ]
 }

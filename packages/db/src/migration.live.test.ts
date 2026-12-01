@@ -255,13 +255,16 @@ describe("schema behavior", () => {
 });
 
 /**
- * drizzle/0008_prerelease_backfill.sql is a one-off UPDATE that recomputes
- * every stored prerelease flag with SQL versions of prerelease()'s rules. It
- * ran (on an empty table) in beforeAll; here it is re-run over rows stored
- * with both flags, and every row must land where isPrerelease() does.
+ * The newest prerelease migration is a one-off UPDATE that recomputes every
+ * stored prerelease flag with SQL versions of prerelease()'s rules. It ran
+ * (on an empty table) in beforeAll; here it is re-run over rows stored with
+ * both flags, and every row must land where isPrerelease() does. Older ones
+ * (0008) encode the rules of their day and are not re-checked.
  */
-describe("0008_prerelease_backfill", () => {
-  const backfillSql = readFileSync(join(MIGRATIONS_FOLDER, "0008_prerelease_backfill.sql"), "utf8");
+const PRERELEASE_MIGRATION = "0009_prerelease_bare_letters.sql";
+
+describe(PRERELEASE_MIGRATION, () => {
+  const backfillSql = readFileSync(join(MIGRATIONS_FOLDER, PRERELEASE_MIGRATION), "utf8");
 
   /** Stores each version once per package with the given flag, runs the backfill, returns the mismatches. */
   async function mismatches(name: string, versions: string[], storedFlag: (i: number) => boolean) {
@@ -306,8 +309,18 @@ describe("0008_prerelease_backfill", () => {
     "1.0.0-b1",
     "1.0.0-rc.1",
     "foo-alpha",
-    "1.1.1a",
+    "1.0c1",
+    "1.0a-1",
+    "1.0a.dev1",
+    "2.0beta",
     // Releases.
+    "1.1.1a",
+    "0.9.3a",
+    "1.01b",
+    "5.00c",
+    "2609b",
+    "1.30.21.0.b",
+    "1.0.0-b",
     "26.13.1",
     "v1.2.2-0",
     "v0.0.1-git",

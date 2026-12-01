@@ -193,7 +193,6 @@ describe("prerelease", () => {
     expect(prerelease("1.0.0rc1")).toBe("rc1");
     expect(prerelease("1.0-rc.1")).toBe("rc.1");
     expect(prerelease("1.5.0-RC.1")).toBe("rc.1");
-    expect(prerelease("1.1.1a")).toBe("a"); // openssl-style patch letter reads as a tag
     expect(prerelease("1.0a1.dev2")).toBe("a1");
     expect(prerelease("1.0.0.dev1")).toBe("dev1");
     expect(prerelease("0.9.dev0")).toBe("dev0");
@@ -202,6 +201,9 @@ describe("prerelease", () => {
     expect(prerelease("1.0.post1.dev2")).toBe("dev2");
     expect(prerelease("1.0.0-dev")).toBe("dev");
     expect(prerelease("1.0.0b1")).toBe("b1");
+    expect(prerelease("1.0c1")).toBe("c1");
+    expect(prerelease("2.0beta")).toBe("beta"); // a word tag needs no number
+    expect(prerelease("1.0a.dev1")).toBe("dev1"); // a bare letter, but a dev segment
     expect(prerelease("1.0.0-b1")).toBe("b1");
     expect(prerelease("v2.1.0-pre")).toBe("pre");
   });
@@ -245,6 +247,12 @@ describe("prerelease", () => {
       "1.0.0-devel",
       "1.0.0-developer",
       "1.1.1w", // "w" is not a tag
+      "1.1.1a", // a bare single letter is a patch release, as in openssl
+      "0.9.3a",
+      "1.01b",
+      "5.00c",
+      "2609b",
+      "1.30.21.0.b",
       "2024-01-05", // parses as release + post-release
       "abc",
     ]) {
