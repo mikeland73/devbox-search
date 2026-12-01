@@ -1,0 +1,69 @@
+# Backfills variants.build_failed_at (#120) for everything already in the
+# index, hourly, from the newest commit back to the first. See
+# packages/indexer/src/buildCheck.ts and docs/operations.md.
+#
+# The index workflow checks each import's new variants right after it
+# lands; this covers the rest: every commit imported more than 3 days ago,
+# whatever the index workflow left unchecked, and re-checks of marks.
+#
+# Every run is bounded (--max-minutes) and picks up where the last left
+# off: progress is the build_checked_at column, written batch by batch, so
+# a cancelled, timed-out or crashed run loses at most one batch. Rows that
+# got no clear answer (Hydra or the cache erroring, rate limits) stay
+# unchecked and are asked again next hour. Once everything is checked a
+# run finds nothing to do and takes a minute.
+#
+# Speed: BUILD_CHECK_SPEED scales the request rate to Hydra and the cache,
+# from the dispatch input, else the repository variable of that name
+# (Settings, Secrets and variables, Actions, Variables), else 1. Lower it
+# (0.25 = 4 s between Hydra requests) if the runs' warnings show 429s or
+# give-ups; nothing else needs changing.
+#
+#   gh workflow run build-check.yml -f speed=0.5
+#   gh variable set BUILD_CHECK_SPEED --body 0.5
+name: build-check
+
+on:
+  schedule:
+    # Hourly, off the hour; the index workflow runs at 05:00.
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      speed:
+        description: "Request rate multiplier (default: the BUILD_CHECK_SPEED variable, else 1)"
+        required: false
+      max_minutes:
+        description: "Stop starting new work after this many minutes"
+        required: false
+        default: "45"
+
+permissions:
+  contents: read
+
+# One at a time. Not the `indexer` group: an hour-long run must not hold up
+# the daily import. Writes take the importer's advisory lock instead, and
+# wait (bounded by the time budget) while an import holds it.
+concurrency:
+  group: build-check
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+
+      - name: Check builds
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+          BUILD_CHECK_SPEED: ${{ inputs.speed || vars.BUILD_CHECK_SPEED || '1' }}
+          MAX_MINUTES: ${{ inputs.max_minutes || '45' }}
+        run: node packages/indexer/dist/cli.js check-builds --backfill --max-minutes "$MAX_MINUTES"

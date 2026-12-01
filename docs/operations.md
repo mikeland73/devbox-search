@@ -112,6 +112,30 @@ variant it reached a verdict for (`packages/indexer/src/buildCheck.ts`).
   so the new path gets a fresh check.
 - A path missing from the cache with no failed build, in a commit imported
   under 3 days ago, stays unchecked ("pending"): Hydra may still be on it.
+- **Hydra is only asked about the last 90 days.** Its build list for a job
+  holds the latest few builds, which reach back weeks, not years. A path
+  missing from the cache in an older commit is recorded unmarked without a
+  request ("not cached, too old to ask Hydra" in the summary).
+
+**The backfill.** `build-check.yml` runs hourly and checks everything the
+index workflow doesn't: every commit imported more than 3 days ago, from
+the newest back to the first (`check-builds --backfill`), plus re-checks of
+marks. Each run stops starting work after 45 minutes and the next carries on
+from the database's state, so there is nothing to resume by hand: a
+cancelled or crashed run loses at most one batch, and rows without a clear
+answer come round again. It has its own concurrency group so it never holds
+up the daily import; its writes wait for the importer's advisory lock
+instead. Once everything is checked a run takes a minute.
+
+- **Speed:** `BUILD_CHECK_SPEED` scales the request rate to Hydra and the
+  cache (default 1: one Hydra request a second, one cache request per
+  20 ms). If the run's warnings show 429s, slow-downs or give-ups, lower it
+  with the repository variable (`gh variable set BUILD_CHECK_SPEED --body
+  0.5`), which both workflows read, or per run with the dispatch input
+  (`gh workflow run build-check.yml -f speed=0.25`).
+- **Progress:** `SELECT count(*) FROM variants WHERE build_checked_at IS
+  NULL` is what's left (rows from the last 3 days are the index workflow's).
+  The job summary has each run's outcome counts and per-service requests.
 
 ### Reading the numbers
 

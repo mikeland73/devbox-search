@@ -218,6 +218,8 @@ jobs:
         timeout-minutes: 30
         env:
           DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+          # build-check.yml documents this; empty means 1.
+          BUILD_CHECK_SPEED: ${{ vars.BUILD_CHECK_SPEED }}
         run: node packages/indexer/dist/cli.js check-builds --max-minutes 20
 
       - name: Summary

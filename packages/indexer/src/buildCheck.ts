@@ -55,6 +55,14 @@ export const HYDRA_BUILDS_PER_JOB = 5;
  * stays unchecked and is asked about again on the next run.
  */
 export const PENDING_DAYS = 3;
+/**
+ * Hydra lists a job's latest builds, and HYDRA_BUILDS_PER_JOB of them reach
+ * back a few weeks for a package that mass rebuilds touch. A build from a
+ * commit older than this is out of reach, so a missing path there isn't
+ * worth a Hydra request: it is recorded unmarked ("not-asked"). This is
+ * what keeps the backfill's Hydra traffic to the recent past.
+ */
+export const HYDRA_LOOKBACK_DAYS = 90;
 /** A generic client name: requests carry nothing about who runs this. */
 const USER_AGENT = "devbox-search-indexer";
 
@@ -430,6 +438,7 @@ export interface CheckRow {
   system: string;
   /** The commit of the variant's last content change. */
   commitHash: string;
+  committedAt: Date;
   importedAt: Date;
   buildFailedAt: Date | null;
 }
@@ -439,9 +448,11 @@ export interface CheckRow {
  * missing from the cache, and Hydra has no failed build of it (unfree, not
  * a Hydra platform, or a job name Hydra doesn't use). pending: like
  * not-built but recent enough that Hydra may still be working on it.
+ * not-asked: missing from the cache, in a commit older than Hydra's build
+ * list reaches (HYDRA_LOOKBACK_DAYS), so recorded unmarked without asking.
  * inconclusive: a source didn't answer.
  */
-export type Outcome = "listed" | "cached" | "failed" | "not-built" | "pending" | "inconclusive";
+export type Outcome = "listed" | "cached" | "failed" | "not-built" | "not-asked" | "pending" | "inconclusive";
 
 export class BuildChecker {
   constructor(
@@ -449,6 +460,7 @@ export class BuildChecker {
     readonly hydra: HttpService,
     private readonly storePaths: ReleaseStorePaths | null,
     private readonly now: () => number = Date.now,
+    private readonly hydraLookbackDays: number = HYDRA_LOOKBACK_DAYS,
   ) {}
 
   async check(row: CheckRow): Promise<Outcome> {
@@ -459,6 +471,7 @@ export class BuildChecker {
     const cached = await cachePresence(this.cache, row.storeHash);
     if (cached === "present") return "cached";
     if (cached === "unknown") return "inconclusive";
+    if (this.now() - row.committedAt.getTime() > this.hydraLookbackDays * 86_400_000) return "not-asked";
 
     const verdict = await hydraVerdict(this.hydra, row.attrPath, row.system, row.outPath);
     if (verdict === "failed") return "failed";
@@ -481,13 +494,23 @@ export const LOCK_TRY = "SELECT pg_try_advisory_xact_lock(hashtext('devbox-searc
 
 const ROW_COLUMNS = `
   va.id, va.commit_seq, va.store_hash, coalesce(va.outputs->0->>'path', '') AS out_path, va.attr_path, va.system,
-  c.hash AS commit_hash, c.imported_at, va.build_failed_at
+  c.hash AS commit_hash, c.committed_at, c.imported_at, va.build_failed_at
 `;
 
 /** $1 days. The lowest seq imported in the last $1 days (int max when none). */
 export const WINDOW_START = `
   SELECT coalesce(min(seq), 2147483647) AS seq FROM commits
   WHERE imported_at > now() - make_interval(days => $1)
+`;
+
+/**
+ * $1 days. The newest seq imported at least $1 days ago (0 when none): the
+ * backfill starts there and walks back to the first commit. Younger commits
+ * are the index workflow's, whose pending rows need asking again daily.
+ */
+export const BACKFILL_HEAD = `
+  SELECT coalesce(max(seq), 0) AS seq FROM commits
+  WHERE imported_at <= now() - make_interval(days => $1)
 `;
 
 /**
@@ -539,6 +562,13 @@ export interface BuildCheckDb {
 }
 
 export interface RunOptions {
+  /**
+   * "recent": variants whose content changed in commits imported in the
+   * last `windowDays` (the index workflow, right after an import).
+   * "backfill": every variant from commits imported more than PENDING_DAYS
+   * ago, from the newest back to the first (build-check.yml).
+   */
+  scope?: "recent" | "backfill";
   /** Check variants whose content changed in commits imported this many days back. */
   windowDays: number;
   /** Stop starting new work at this time (ms since epoch). */
@@ -577,6 +607,7 @@ interface RawRow {
   attr_path: string;
   system: string;
   commit_hash: string;
+  committed_at: Date | string;
   imported_at: Date | string;
   build_failed_at: Date | string | null;
 }
@@ -589,6 +620,7 @@ function toCheckRow(r: RawRow): CheckRow {
     attrPath: r.attr_path,
     system: r.system,
     commitHash: r.commit_hash,
+    committedAt: new Date(r.committed_at),
     importedAt: new Date(r.imported_at),
     buildFailedAt: r.build_failed_at === null ? null : new Date(r.build_failed_at),
   };
@@ -597,7 +629,7 @@ function toCheckRow(r: RawRow): CheckRow {
 function emptyStats(): RunStats {
   return {
     scanned: 0,
-    outcomes: { listed: 0, cached: 0, failed: 0, "not-built": 0, pending: 0, inconclusive: 0 },
+    outcomes: { listed: 0, cached: 0, failed: 0, "not-built": 0, "not-asked": 0, pending: 0, inconclusive: 0 },
     marked: 0,
     cleared: 0,
     written: 0,
@@ -606,9 +638,8 @@ function emptyStats(): RunStats {
 }
 
 /**
- * Re-checks recent marks, then works through unchecked variants from the
- * newest commit back to the window's start, until it runs out of rows or
- * time. Everything it leaves undone is still unchecked in the database, so
+ * Re-checks recent marks, then works through unchecked variants in scope
+ * from the newest commit back, until it runs out of rows or time. Everything it leaves undone is still unchecked in the database, so
  * the next run carries on from there.
  */
 export async function runBuildCheck(
@@ -706,16 +737,27 @@ export async function runBuildCheck(
     }
   }
 
-  // 2. Unchecked rows in the window, newest first.
-  const windowStart = (await db.query<{ seq: number }>(WINDOW_START, [options.windowDays])).rows[0]?.seq ?? 2147483647;
-  let cursor = { seq: 2147483647, id: 0 };
+  // 2. Unchecked rows in scope, newest first. The cursor starts just above
+  // the newest commit in scope; an id of int max excludes that seq itself.
+  const INT_MAX = 2147483647;
+  let lowest: number;
+  let cursor: { seq: number; id: number };
+  if (options.scope === "backfill") {
+    const head = (await db.query<{ seq: number }>(BACKFILL_HEAD, [PENDING_DAYS])).rows[0]?.seq ?? 0;
+    lowest = 0;
+    cursor = { seq: head + 1, id: INT_MAX };
+    log(`backfill: unchecked variants from commit seq ${head} back to the first`);
+  } else {
+    lowest = (await db.query<{ seq: number }>(WINDOW_START, [options.windowDays])).rows[0]?.seq ?? INT_MAX;
+    cursor = { seq: INT_MAX, id: INT_MAX };
+  }
   for (;;) {
     const reason = stop();
     if (reason !== null) {
       stats.stoppedEarly = reason;
       break;
     }
-    const batch = await db.query<RawRow>(UNCHECKED_ROWS, [windowStart, cursor.seq, cursor.id, batchSize]);
+    const batch = await db.query<RawRow>(UNCHECKED_ROWS, [lowest, cursor.seq, cursor.id, batchSize]);
     if (batch.rows.length === 0) break;
     const lastRow = batch.rows[batch.rows.length - 1]!;
     cursor = { seq: lastRow.commit_seq, id: lastRow.id };
@@ -742,6 +784,7 @@ export function summarize(stats: RunStats, services: HttpService[]): string {
     `| on cache.nixos.org | ${stats.outcomes.cached} |`,
     `| **build failed on Hydra** | ${stats.outcomes.failed} |`,
     `| not built by Hydra (unfree, unsupported, …) | ${stats.outcomes["not-built"]} |`,
+    `| not cached, too old to ask Hydra | ${stats.outcomes["not-asked"]} |`,
     `| not built yet, asked again next run | ${stats.outcomes.pending} |`,
     `| inconclusive, asked again next run | ${stats.outcomes.inconclusive} |`,
     "",
@@ -766,6 +809,26 @@ export interface Pace {
 }
 
 export const DEFAULT_PACE: Pace = { cacheIntervalMs: 20, hydraIntervalMs: 1000 };
+
+/**
+ * DEFAULT_PACE scaled by BUILD_CHECK_SPEED: 0.25 is a quarter of the
+ * default request rate to Hydra and the cache (4 s between Hydra
+ * requests), 2 is twice it. Unset or empty means 1. The knob for when a
+ * run's warnings show rate limiting: set the repository variable
+ * BUILD_CHECK_SPEED, or the dispatch input, lower.
+ */
+export function paceFromEnv(env: NodeJS.ProcessEnv = process.env): Pace {
+  const raw = env["BUILD_CHECK_SPEED"];
+  if (raw === undefined || raw.trim() === "") return DEFAULT_PACE;
+  const speed = Number(raw);
+  if (!Number.isFinite(speed) || speed <= 0 || speed > 10) {
+    throw new Error(`BUILD_CHECK_SPEED must be a number above 0 and at most 10, got ${JSON.stringify(raw)}`);
+  }
+  return {
+    cacheIntervalMs: Math.round(DEFAULT_PACE.cacheIntervalMs / speed),
+    hydraIntervalMs: Math.round(DEFAULT_PACE.hydraIntervalMs / speed),
+  };
+}
 
 /** The production wiring: real fetch, the release bucket, system xz. */
 export function createChecker(pace: Pace = DEFAULT_PACE, log: Log = console.log): BuildChecker {
