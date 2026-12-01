@@ -57,6 +57,13 @@
       "when": 1793915327063,
       "tag": "0007_variant_ranges_backfill_last_seq",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796112257846,
+      "tag": "0008_prerelease_backfill",
+      "breakpoints": true
     }
   ]
 }

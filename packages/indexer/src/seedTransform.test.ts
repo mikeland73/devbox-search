@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import { contentHash, metaHash } from "@devbox-search/core";
 import {
   canonicalSpelling,
-  compareVersionOrder,
   packageKey,
   toEvalShape,
   toMetaRow,
@@ -16,8 +15,6 @@ import {
 const row: SqlitePkgRow = {
   name: "python",
   version: "3.11.9",
-  versionSort: 42,
-  prerelease: 0,
   system: "x86_64-linux",
   attrPath: "python311",
   json: {
@@ -173,48 +170,21 @@ describe("toVersionRow", () => {
     }
   });
 
-  test("prerelease flag follows the ported Go function, not the semver parse", () => {
+  test("prerelease flag follows core's prerelease(), not the semver parse", () => {
     // "3.11.0a2" isn't strict semver, but the Go PEP 440 path flags it.
     const v = toVersionRow("python", "3.11.0a2");
     expect(v.prerelease).toBe(true);
     expect(v.semverMajor).toBeNull();
+    // Strict semver, but only the extension flags it (nodejs@latest bug).
+    expect(toVersionRow("nodejs", "27.0.0-alpha.0.2.0").prerelease).toBe(true);
+    // Strict semver with a prerelease, yet a snapshot: not a prerelease.
+    expect(toVersionRow("foo", "0.9.0-unstable-2025-10-03").prerelease).toBe(false);
   });
 
   test("sort keys order versions correctly", () => {
     const keys = ["3.9.1", "3.10.0", "3.11.0"].map((v) => Buffer.from(toVersionRow("p", v).sortKey));
     expect(Buffer.compare(keys[0]!, keys[1]!)).toBe(-1);
     expect(Buffer.compare(keys[1]!, keys[2]!)).toBe(-1);
-  });
-});
-
-describe("compareVersionOrder", () => {
-  test("reports nothing when the two orderings agree", () => {
-    const versions = [
-      { version: "1.0.0", versionSort: 1 },
-      { version: "1.1.0", versionSort: 2 },
-      { version: "2.0.0", versionSort: 3 },
-    ];
-    expect(compareVersionOrder(versions)).toEqual([]);
-  });
-
-  test("reports the pair when the old ordering disagreed", () => {
-    // Old dense-int order said 1.10.0 < 1.9.0 (a plausible artifact of the
-    // non-transitive comparator); the new key orders numerically.
-    const versions = [
-      { version: "1.9.0", versionSort: 2 },
-      { version: "1.10.0", versionSort: 1 },
-    ];
-    expect(compareVersionOrder(versions)).toEqual([
-      { a: "1.9.0", b: "1.10.0", oldOrder: 1, newOrder: -1 },
-    ]);
-  });
-
-  test("equal version_sort values are not divergences", () => {
-    const versions = [
-      { version: "1.0", versionSort: 1 },
-      { version: "1.0.0", versionSort: 1 },
-    ];
-    expect(compareVersionOrder(versions)).toEqual([]);
   });
 });
 
