@@ -17,9 +17,7 @@
  *                    grouping (354 names have case variants).
  *   3. versions    — DISTINCT name+version (case-insensitive on name, so a
  *                    version shared by case-variant spellings is one row),
- *                    with the new sort_key. This pass
- *                    also collects the sort-key-vs-version_sort ordering diff
- *                    and any prerelease-flag divergence.
+ *                    with its sort_key and prerelease flag.
  *   4. meta        — full scan, COPYing each content hash the first time it
  *                    is seen (this is the dedup that shrinks the DB).
  *   5. variants    — full scan, resolving version/meta ids from the maps.
@@ -30,12 +28,8 @@
  * carries no history, so hash-coverage features are only authoritative from
  * migration day forward. That is an accepted limitation of the migration.
  *
- * Validation printed and written to a report file:
- *   - row counts vs the sqlite source (hard assertions)
- *   - every ordering divergence between the new sort_key and sqlite's
- *     version_sort, enumerated (sanctioned change #4 makes these expected;
- *     they are reviewed, not gated)
- *   - prerelease-flag divergences vs the sqlite column (expected: none)
+ * Validation printed and written to a report file: row counts vs the sqlite
+ * source (hard assertions).
  */
 
 import { createWriteStream } from "node:fs";
@@ -47,7 +41,6 @@ import { copyRows, type CopyValue } from "./copy.js";
 import { NAME_VERSION_SQL, PACKAGE_SPELLINGS_SQL } from "./sqliteQueries.js";
 import {
   canonicalSpelling,
-  compareVersionOrder,
   packageKey,
   toMetaRow,
   toVariantRow,
@@ -67,8 +60,6 @@ export interface SeedReport {
   ranges: number;
   searchTerms: number;
   sqliteCounts: { pkg: number; nameVersion: number; names: number; commits: number };
-  orderDivergences: Array<{ package: string; a: string; b: string }>;
-  prereleaseDivergences: Array<{ package: string; version: string; old: boolean; new: boolean }>;
 }
 
 export interface SeedOptions {
@@ -82,8 +73,6 @@ export interface SeedOptions {
 interface RawPkgRow {
   name: string;
   version: string;
-  version_sort: number;
-  prerelease: number;
   system: string;
   attr_path: string;
   json: string;
@@ -173,11 +162,9 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
     log(`packages: ${packages}`);
 
     // ---------------------------------------------------------------------
-    // 3. versions (+ ordering and prerelease validation)
+    // 3. versions
     // ---------------------------------------------------------------------
     const versionIds = new Map<string, number>();
-    const orderDivergences: SeedReport["orderDivergences"] = [];
-    const prereleaseDivergences: SeedReport["prereleaseDivergences"] = [];
 
     const versions = await copyRows(
       client,
@@ -194,39 +181,15 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
         "semver_pre",
       ],
       (function* () {
-        // Rows arrive grouped by name so the per-package ordering diff can be
-        // computed with only one package buffered at a time.
-        //
         // Unlike the packages query above, this one does NOT override the
         // collation: the inherited NOCASE is what merges case-variant
         // (name, version) pairs into one row, so this pass cannot emit two
         // versions rows sharing a (package_id, version). Adding
         // COLLATE BINARY here would violate versions_package_version_key.
         // Full rationale and regression test in sqliteQueries.ts.
-        const stmt = sqlite.prepare<[], {
-          name: string;
-          version: string;
-          version_sort: number;
-          prerelease: number;
-        }>(`${NAME_VERSION_SQL}${limit}`);
-
-        let currentPackage = "";
-        let buffered: Array<{ version: string; versionSort: number }> = [];
-        const flush = () => {
-          if (buffered.length < 2) return;
-          for (const d of compareVersionOrder(buffered)) {
-            orderDivergences.push({ package: currentPackage, a: d.a, b: d.b });
-          }
-        };
+        const stmt = sqlite.prepare<[], { name: string; version: string }>(`${NAME_VERSION_SQL}${limit}`);
 
         for (const row of stmt.iterate()) {
-          if (packageKey(row.name) !== currentPackage) {
-            flush();
-            currentPackage = packageKey(row.name);
-            buffered = [];
-          }
-          buffered.push({ version: row.version, versionSort: row.version_sort });
-
           const packageId = packageIds.get(packageKey(row.name));
           if (packageId === undefined) {
             throw new Error(`version ${row.name}@${row.version} has no package row`);
@@ -235,14 +198,6 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
           versionIds.set(versionKey(row.name, row.version), id);
 
           const v = toVersionRow(row.name, row.version);
-          if (v.prerelease !== (row.prerelease === 1)) {
-            prereleaseDivergences.push({
-              package: row.name,
-              version: row.version,
-              old: row.prerelease === 1,
-              new: v.prerelease,
-            });
-          }
           yield [
             id,
             packageId,
@@ -255,10 +210,9 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
             v.semverPre,
           ] as CopyValue[];
         }
-        flush();
       })(),
     );
-    log(`versions: ${versions} (order divergences so far: ${orderDivergences.length})`);
+    log(`versions: ${versions}`);
 
     // ---------------------------------------------------------------------
     // 4. meta (content-addressed dedup)
@@ -407,8 +361,6 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
       ranges,
       searchTerms,
       sqliteCounts,
-      orderDivergences,
-      prereleaseDivergences,
     };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -423,15 +375,13 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
 /** Streams decoded pkg rows from the compact DB. */
 function* scanPkgRows(sqlite: Database.Database, limit: string): Generator<SqlitePkgRow> {
   const stmt = sqlite.prepare<[], RawPkgRow>(
-    `SELECT name, version, version_sort, prerelease, system, attr_path, json(latest_json) AS json
+    `SELECT name, version, system, attr_path, json(latest_json) AS json
      FROM pkg ORDER BY name, version${limit}`,
   );
   for (const raw of stmt.iterate()) {
     yield {
       name: raw.name,
       version: raw.version,
-      versionSort: raw.version_sort,
-      prerelease: raw.prerelease,
       system: raw.system,
       attrPath: raw.attr_path,
       json: JSON.parse(raw.json) as LatestJson,
@@ -479,19 +429,6 @@ export async function writeReport(report: SeedReport, path: string): Promise<voi
   write(`\nCount assertions: ${failures.length === 0 ? "PASS" : "FAIL"}`);
   for (const f of failures) write(`  ${f}`);
 
-  write(`\n## Sort-key vs sqlite version_sort divergences (${report.orderDivergences.length})`);
-  write("Expected: sanctioned change #4 replaced a non-transitive comparator,");
-  write("so some pairs legitimately flip. Every pair is listed for review.");
-  write("This is a report, not a gate.\n");
-  for (const d of report.orderDivergences) {
-    write(`${d.package}: new says ${d.a} < ${d.b}; sqlite version_sort said the reverse`);
-  }
-
-  write(`\n## Prerelease flag divergences (${report.prereleaseDivergences.length})`);
-  write("Expected: 0 — prerelease() is a faithful port of the Go function.\n");
-  for (const d of report.prereleaseDivergences) {
-    write(`${d.package}@${d.version}: sqlite=${d.old} new=${d.new}`);
-  }
   await new Promise<void>((res, rej) => out.end((err?: Error | null) => (err ? rej(err) : res())));
 }
 
@@ -508,8 +445,6 @@ if (process.argv[1] !== undefined && resolvePath(process.argv[1]) === fileURLToP
   });
   await writeReport(report, "seed-report.txt");
   console.log(`\nreport written to seed-report.txt`);
-  console.log(`order divergences: ${report.orderDivergences.length}`);
-  console.log(`prerelease divergences: ${report.prereleaseDivergences.length}`);
 
   // --limit produces a partial DB, so counts intentionally won't match.
   const failures = limitArg !== -1 ? [] : assertCounts(report);

@@ -22,8 +22,6 @@ import {
 export interface SqlitePkgRow {
   name: string;
   version: string;
-  versionSort: number;
-  prerelease: number;
   system: string;
   attrPath: string;
   json: LatestJson;
@@ -205,11 +203,8 @@ export function toVariantRow(row: SqlitePkgRow): VariantRow {
 /**
  * The version row for a (name, version) pair.
  *
- * `prerelease` is recomputed with the ported Go Prerelease() rather than
- * copied from sqlite, so the column keeps its exact old meaning while being
- * reproducible by the importer. Divergences from the sqlite column are
- * reported by the seed (see compareVersionOrder) rather than silently
- * accepted.
+ * `prerelease` is computed with core's isPrerelease() rather than copied
+ * from sqlite, so seed and importer write the same flag.
  */
 export function toVersionRow(name: string, version: string): VersionRow {
   const semver = parseSemver(version);
@@ -223,36 +218,4 @@ export function toVersionRow(name: string, version: string): VersionRow {
     semverPatch: semver?.patch ?? null,
     semverPre: semver === null || semver.prerelease === "" ? null : semver.prerelease,
   };
-}
-
-/**
- * Compares the new sort-key ordering against sqlite's dense-int version_sort
- * for one package's versions, returning the pairs that changed relative
- * order.
- *
- * This is the seed-time validation required by the plan: sanctioned change #4
- * replaced a non-transitive comparator, so divergences are expected but every
- * one must be enumerated and eyeballed. It is a report, not a gate.
- */
-export function compareVersionOrder(
-  versions: Array<{ version: string; versionSort: number }>,
-): Array<{ a: string; b: string; oldOrder: number; newOrder: number }> {
-  const divergences: Array<{ a: string; b: string; oldOrder: number; newOrder: number }> = [];
-  const byNew = [...versions].sort((x, y) => {
-    const cmp = Buffer.compare(Buffer.from(sortKey(x.version)), Buffer.from(sortKey(y.version)));
-    return cmp !== 0 ? cmp : x.version < y.version ? -1 : x.version > y.version ? 1 : 0;
-  });
-  for (let i = 0; i < byNew.length; i++) {
-    for (let j = i + 1; j < byNew.length; j++) {
-      const a = byNew[i]!;
-      const b = byNew[j]!;
-      // New order says a < b. Old order disagrees only if it says a > b;
-      // ties in version_sort are not divergences (the old key was dense but
-      // not necessarily unique across equal-comparing versions).
-      if (a.versionSort > b.versionSort) {
-        divergences.push({ a: a.version, b: b.version, oldOrder: 1, newOrder: -1 });
-      }
-    }
-  }
-  return divergences;
 }

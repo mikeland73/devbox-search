@@ -4,22 +4,17 @@ import {
   compareVersions,
   compareSortKeys,
   isPrerelease,
-  parseGoSemver,
   parseSemver,
   prerelease,
   sortKey,
 } from "./version.js";
 
 /**
- * Test vectors ported from Go's TestVersionCompare (version_test.go), run in
- * both directions and with "v" prefixes like the original harness.
- *
- * Four vectors intentionally diverge from the Go comparator under sanctioned
- * API change #4 (the clean Nix-style total order); they live in
- * divergedGoCases below with the old expectation noted.
+ * Comparator vectors, checked in both directions and, where the version
+ * starts with a digit, with and without a "v" prefix.
  */
-const goCases: Array<[string, string, number]> = [
-  // Semver compare
+const cases: Array<[string, string, number]> = [
+  // Semver-shaped.
   ["1.0.0", "1.0.0", 0],
   ["1.0.0", "2.0.0", -1],
   ["1", "2", -1],
@@ -28,12 +23,15 @@ const goCases: Array<[string, string, number]> = [
   ["0.0.1", "1", -1],
   ["0.0.1-alpha", "1", -1],
   ["1", "1.0-prerelease", -1],
+  ["1", "1.0", -1], // trailing zeros are significant (Nix: "1" < "1.0")
 
-  // Python compare
+  // Python-shaped.
   ["1", "01", 0],
   ["1a", "1b", -1],
   ["1a", "1pre", -1],
   ["1a", "1foo", -1],
+  ["1a", "1", -1], // a trailing prerelease tag sorts below the bare release
+  ["1a", "1.0a", -1], // tag < numeric at position 2
   ["1.0.0a", "1.0.0b", -1],
   ["1.0.0b", "1.0.0rc", -1],
   ["1.0.0rc", "1.2.0rc", -1],
@@ -41,29 +39,12 @@ const goCases: Array<[string, string, number]> = [
   ["3.11.0-a2", "3.11.0-a4", -1],
   ["3.11.0-a2", "3.11.0-b2", -1],
 
-  // Fallback simple compare
+  // Neither.
   ["abc", "abc", 0],
   ["ab", "abc", -1],
   ["a.1", "a.11", -1],
-];
-
-/**
- * Go vectors whose expected result changed under the clean total order
- * (sanctioned change #4). The `goWant` column records the old Go result.
- */
-const divergedGoCases: Array<{ v: string; w: string; want: number; goWant: number; why: string }> = [
-  // Trailing zero components now count: fewer components sorts first
-  // (Nix: "1" < "1.0").
-  { v: "1", w: "1.0", want: -1, goWant: 0, why: "trailing zeros are significant" },
-  // "a" is a prerelease tag and sorts below a numeric component.
-  { v: "1a", w: "1.0a", want: -1, goWant: 0, why: "tag < numeric at position 2" },
-  // A trailing prerelease tag sorts below the bare release ("1a" is a
-  // prerelease of 1), where Go's PEP 440 comparison put it above.
-  { v: "1a", w: "1", want: -1, goWant: 1, why: "tag < end-of-version" },
-  // Numbers sort above letters (Nix), where Go's fallback said string > int.
-  { v: "a.1", w: "a.b", want: 1, goWant: -1, why: "numeric > alpha" },
-  // A longer version with a trailing prerelease tag sorts below its prefix.
-  { v: "a.b", w: "a.b.c", want: 1, goWant: -1, why: "'c' is a prerelease tag" },
+  ["a.b", "a.1", -1], // numbers sort above letters
+  ["a.b.c", "a.b", -1], // "c" is a prerelease tag
 ];
 
 function check(v: string, w: string, want: number) {
@@ -72,12 +53,11 @@ function check(v: string, w: string, want: number) {
 }
 
 describe("compareVersions", () => {
-  test("ported Go vectors", () => {
-    for (const [v, w, want] of goCases) {
-      // Like the Go harness: every combination of v/no-v prefixes, in both
-      // directions. Prefixing only applies where the version starts with a
-      // digit (a lone sort key can't replicate Go's asymmetric v-stripping
-      // for alpha-leading versions like "vabc").
+  test("vectors", () => {
+    for (const [v, w, want] of cases) {
+      // Every combination of v/no-v prefixes, in both directions. Prefixing
+      // only applies where the version starts with a digit: "v" is stripped
+      // only when a digit follows it.
       const vForms = /^[0-9]/.test(v) ? [v, "v" + v] : [v];
       const wForms = /^[0-9]/.test(w) ? [w, "v" + w] : [w];
       for (const vf of vForms) {
@@ -86,14 +66,6 @@ describe("compareVersions", () => {
           if (v !== w) check(wf, vf, -want);
         }
       }
-    }
-  });
-
-  test("sanctioned divergences from the Go comparator", () => {
-    for (const { v, w, want, goWant } of divergedGoCases) {
-      check(v, w, want);
-      check(w, v, -want);
-      expect(want, "vector no longer diverges; move it back to goCases").not.toBe(goWant);
     }
   });
 
@@ -111,8 +83,7 @@ describe("compareVersions", () => {
     check("2.3pre3", "2.3pre12", -1);
     check("2.3a", "2.3c", -1);
     // Divergence from Nix (which special-cases "pre" below everything):
-    // known tags compare lexicographically, matching the old service's
-    // PEP 440 ordering, so "c" < "pre".
+    // known tags compare lexicographically, so "c" < "pre".
     check("2.3pre1", "2.3c", 1);
     check("2.3pre1", "2.3q", -1);
     // Divergence from Nix: known prerelease tags sort below release.
@@ -215,56 +186,76 @@ describe("sortKey", () => {
   });
 });
 
-describe("prerelease (faithful Go port)", () => {
-  test("vectors matching Go behavior", () => {
-    // x/mod/semver path: only "v"-prefixed versions, keeps the leading "-".
-    expect(prerelease("v2.1.0-pre")).toBe("-pre");
-    expect(prerelease("v2.1.0-pre+meta")).toBe("-pre");
-    expect(prerelease("v1.2.3")).toBe("");
-    expect(prerelease("v1")).toBe("");
-
-    // PEP 440 path.
+describe("prerelease", () => {
+  test("PEP 440 pre-release and dev segments", () => {
     expect(prerelease("3.11.0a2")).toBe("a2");
     expect(prerelease("3.11.0-a2")).toBe("a2");
     expect(prerelease("1.0.0rc1")).toBe("rc1");
-    expect(prerelease("1.0-rc.1")).toBe("rc.1"); // pre group includes the trailing separator+number
-    expect(prerelease("1.2.3")).toBe("");
-    expect(prerelease("1.1.1a")).toBe("a"); // openssl-style patch letter (old-service quirk, kept)
-    expect(prerelease("1.1.1w")).toBe(""); // "w" is not a PEP 440 pre tag
-    expect(prerelease("2024-01-05")).toBe(""); // parses as release + post-release
-    expect(prerelease("1.0.0.dev1")).toBe(""); // dev-only releases were not flagged
+    expect(prerelease("1.0-rc.1")).toBe("rc.1");
+    expect(prerelease("1.5.0-RC.1")).toBe("rc.1");
+    expect(prerelease("1.1.1a")).toBe("a"); // openssl-style patch letter reads as a tag
+    expect(prerelease("1.0a1.dev2")).toBe("a1");
+    expect(prerelease("1.0.0.dev1")).toBe("dev1");
+    expect(prerelease("0.9.dev0")).toBe("dev0");
+    expect(prerelease("2.1-dev")).toBe("dev");
+    expect(prerelease("2.1.DEV3")).toBe("dev3");
+    expect(prerelease("1.0.post1.dev2")).toBe("dev2");
+    expect(prerelease("1.0.0-dev")).toBe("dev");
+    expect(prerelease("1.0.0b1")).toBe("b1");
+    expect(prerelease("1.0.0-b1")).toBe("b1");
+    expect(prerelease("v2.1.0-pre")).toBe("pre");
+  });
 
-    // Suffix fallback path (non-PEP-440 shapes).
+  test("semver-shaped, with a prerelease that starts with a word tag", () => {
+    // nodejs_27: the shape that resolved nodejs@latest to an alpha.
+    expect(prerelease("27.0.0-alpha.0.2.0")).toBe("alpha.0.2.0");
+    expect(prerelease("27.0.0-alpha.0.1.1")).toBe("alpha.0.1.1");
+    expect(prerelease("2.0.0-beta1.2")).toBe("beta1.2");
+    expect(prerelease("1.0.0-rc.1.x-y")).toBe("rc.1.x-y");
+    expect(prerelease("1.0.0-ALPHA.1.2+build.5")).toBe("ALPHA.1.2");
+    expect(prerelease("1.0.0-preview.3.1")).toBe("preview.3.1");
+    expect(prerelease("1.0.0-dev.1")).toBe("dev.1");
+    expect(prerelease("v27.0.0-alpha.0.2.0")).toBe("alpha.0.2.0");
+    expect(prerelease("v2.1.0-pre+meta")).toBe("pre");
+    expect(prerelease("1.0-alpha.0.2")).toBe("alpha.0.2"); // partial versions too
+  });
+
+  test("trailing prerelease words", () => {
     expect(prerelease("foo-alpha")).toBe("alpha");
     expect(prerelease("foo-rc")).toBe("rc");
-    expect(prerelease("unstable-2023-04-01")).toBe("");
-    expect(prerelease("abc")).toBe("");
+  });
+
+  test("releases, including nixpkgs suffixes that are not prereleases", () => {
+    for (const v of [
+      "1.2.3",
+      "26.13.1",
+      "0.9.0-unstable-2025-10-03", // snapshot newer than 0.9.0
+      "unstable-2023-04-01",
+      "4.0.0-1", // packaging revision
+      "2.3.1-r2",
+      "3.2.0-nightly",
+      "0.20.1-git",
+      "v1.2.3",
+      "v1.2.2-0", // a "v" prefix does not make any suffix a prerelease
+      "v0.0.1-git",
+      "v0.7.5-hotfix.2",
+      "21.0.10-b1163.110", // single letters after a dash are not tags: a build number
+      "2.0.0-b.1.0",
+      "1.0.0-alphax", // a tag must be followed by digits, a dot or the end
+      "1.0.0-devel",
+      "1.0.0-developer",
+      "1.1.1w", // "w" is not a tag
+      "2024-01-05", // parses as release + post-release
+      "abc",
+    ]) {
+      expect(prerelease(v), v).toBe("");
+      expect(isPrerelease(v), v).toBe(false);
+    }
   });
 
   test("isPrerelease", () => {
     expect(isPrerelease("3.11.0a2")).toBe(true);
     expect(isPrerelease("3.11.0")).toBe(false);
-  });
-});
-
-describe("parseGoSemver", () => {
-  test("follows x/mod/semver's lax rules", () => {
-    expect(parseGoSemver("v1")).toEqual({ major: 1, minor: 0, patch: 0, prerelease: "", build: "" });
-    expect(parseGoSemver("v1.2")).toEqual({ major: 1, minor: 2, patch: 0, prerelease: "", build: "" });
-    expect(parseGoSemver("v1.2.3-rc.1+build.5")).toEqual({
-      major: 1,
-      minor: 2,
-      patch: 3,
-      prerelease: "rc.1",
-      build: "build.5",
-    });
-    expect(parseGoSemver("1.2.3")).toBeNull(); // no leading v
-    expect(parseGoSemver("v01.2.3")).toBeNull(); // leading zero
-    expect(parseGoSemver("v1.2.3-01")).toBeNull(); // numeric identifier leading zero
-    expect(parseGoSemver("v1.2.3-")).toBeNull();
-    expect(parseGoSemver("v1.2.3+")).toBeNull();
-    expect(parseGoSemver("v1.2.3-rc..1")).toBeNull();
-    expect(parseGoSemver("v1.2.3.4")).toBeNull();
   });
 });
 
