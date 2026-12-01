@@ -100,9 +100,10 @@ variant it reached a verdict for (`packages/indexer/src/buildCheck.ts`).
   download per commit, same bucket as discover) need no request; most
   others are one cache HEAD. Only paths missing from both ask Hydra, one
   request at a time.
-- **It never fails the run over Hydra or the cache.** Retries, slow-downs
-  (429/503 double the gap between requests), give-ups and the circuit
-  breaker (5 inconclusive requests in a row stop that service for the run)
+- **It runs after every discovery, import or not, and never fails over
+  Hydra or the cache.** Retries, slow-downs (429/503 double the gap between
+  requests), give-ups and the circuit breaker (5 inconclusive requests in a
+  row, error pages served as 200 included, stop that service for the run)
   are `::warning::` annotations, and the job summary has a table of
   outcomes and per-service request counts. Rows left unchecked are retried
   on the next run, for commits imported in the last 7 days.

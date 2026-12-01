@@ -1057,6 +1057,31 @@ describe("build status (check-builds)", () => {
     expect(await status()).toEqual([{ attr_path: "hello", failed: false, checked: true }]);
   });
 
+  test("no row starts after the deadline, and the rows already checked are written", async () => {
+    await importDay(1, {
+      a: { version: "1", storeHash: "1".repeat(32) },
+      b: { version: "1", storeHash: "2".repeat(32) },
+      c: { version: "1", storeHash: "3".repeat(32) },
+    });
+    const c = checker({ cached: ["1".repeat(32), "2".repeat(32), "3".repeat(32)], failed: [] });
+    let checked = 0;
+    const check = c.check.bind(c);
+    c.check = async (row) => {
+      checked++;
+      return check(row);
+    };
+    const deadline = Date.now() + 60_000;
+    const stats = await runBuildCheck(
+      pgliteDb,
+      c,
+      { windowDays: 7, deadline, concurrency: 1, now: () => (checked > 0 ? deadline : Date.now()) },
+      () => {},
+    );
+    expect(checked).toBe(1);
+    expect(stats).toMatchObject({ scanned: 1, written: 1, stoppedEarly: "time budget used up" });
+    expect(await rows(`SELECT count(*)::int AS n FROM variants WHERE build_checked_at IS NOT NULL`)).toEqual([{ n: 1 }]);
+  });
+
   test("only commits imported inside the window are checked", async () => {
     await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO } });
     await db.exec(`UPDATE commits SET imported_at = now() - interval '30 days'`);

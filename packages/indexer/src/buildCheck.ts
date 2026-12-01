@@ -171,7 +171,7 @@ export class HttpService {
    * when it didn't after every attempt: the caller treats null as
    * "inconclusive", never as an answer.
    */
-  async request(url: string, init: RequestInit = {}): Promise<Response | null> {
+  async request(url: string, init: RequestInit = {}, { countAnswer = true } = {}): Promise<Response | null> {
     if (this.broken) return null;
     let last = "";
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
@@ -189,7 +189,7 @@ export class HttpService {
         last = err instanceof Error ? err.message : String(err);
       }
       if (res !== undefined && this.answers.has(res.status)) {
-        this.onAnswer();
+        this.onAnswer(countAnswer);
         return res;
       }
       if (res !== undefined) {
@@ -207,8 +207,38 @@ export class HttpService {
       );
       await this.deps.sleep(wait);
     }
-    this.onGiveUp(url, last);
+    this.onGiveUp(url, `after ${this.maxAttempts} attempts (${last})`);
     return null;
+  }
+
+  /**
+   * A 200 response whose JSON passes `isValid`, else undefined. Only a
+   * usable body counts as an answer for the circuit breaker: an HTML error
+   * or challenge page served with status 200 counts as a failure, so a
+   * service that keeps sending one is switched off like one sending 5xx.
+   */
+  async requestJson(url: string, isValid: (value: unknown) => boolean): Promise<unknown> {
+    const res = await this.request(url, { headers: { Accept: "application/json" } }, { countAnswer: false });
+    if (res === null) return undefined;
+    let problem: string | null = null;
+    let value: unknown;
+    if (res.status !== 200) {
+      problem = `HTTP ${res.status}`;
+      await res.arrayBuffer().catch(() => undefined);
+    } else {
+      try {
+        value = await res.json();
+        if (!isValid(value)) problem = "unexpected JSON";
+      } catch {
+        problem = "unreadable JSON";
+      }
+    }
+    if (problem !== null) {
+      this.onGiveUp(url, `(${problem})`);
+      return undefined;
+    }
+    this.consecutiveFailures = 0;
+    return value;
   }
 
   private async waitForSlot(): Promise<void> {
@@ -237,17 +267,17 @@ export class HttpService {
     }
   }
 
-  private onAnswer(): void {
-    this.consecutiveFailures = 0;
+  private onAnswer(resetFailures: boolean): void {
+    if (resetFailures) this.consecutiveFailures = 0;
     if (this.intervalMs > this.baseIntervalMs) {
       this.intervalMs = Math.max(this.baseIntervalMs, Math.floor(this.intervalMs * 0.9));
     }
   }
 
-  private onGiveUp(url: string, last: string): void {
+  private onGiveUp(url: string, why: string): void {
     this.stats.gaveUp++;
     this.consecutiveFailures++;
-    this.deps.warn(`${this.name}: giving up on ${url} after ${this.maxAttempts} attempts (${last}); left for the next run`);
+    this.deps.warn(`${this.name}: giving up on ${url} ${why}; left for the next run`);
     if (this.consecutiveFailures >= this.breakAfter && !this.broken) {
       this.broken = true;
       this.deps.warn(
@@ -294,16 +324,7 @@ interface HydraBuild {
   buildoutputs?: Record<string, { path?: unknown }>;
 }
 
-async function hydraJson(hydra: HttpService, url: string): Promise<unknown> {
-  const res = await hydra.request(url, { headers: { Accept: "application/json" } });
-  if (res === null || res.status !== 200) return undefined;
-  try {
-    return await res.json();
-  } catch {
-    warn(`${hydra.name}: unreadable JSON from ${url}`);
-    return undefined;
-  }
-}
+const isObject = (v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /**
  * Whether Hydra failed to build exactly `outPath`. "failed" only on the
@@ -321,15 +342,15 @@ export async function hydraVerdict(
   const listUrl =
     `${HYDRA_URL}api/latestbuilds?nr=${HYDRA_BUILDS_PER_JOB}` +
     `&project=${HYDRA_PROJECT}&jobset=${HYDRA_JOBSET}&job=${encodeURIComponent(job)}`;
-  const builds = await hydraJson(hydra, listUrl);
+  const builds = await hydra.requestJson(listUrl, Array.isArray);
   if (!Array.isArray(builds)) return "unknown";
 
   for (const b of builds as HydraBuildSummary[]) {
     if (b.finished !== 1 || typeof b.buildstatus !== "number" || !FAILED_STATUSES.has(b.buildstatus)) continue;
     if (typeof b.id !== "number" || !nameMayMatch(b.nixname, outPath)) continue;
-    const detail = (await hydraJson(hydra, `${HYDRA_URL}build/${b.id}`)) as HydraBuild | undefined;
+    const detail = (await hydra.requestJson(`${HYDRA_URL}build/${b.id}`, isObject)) as HydraBuild | undefined;
     // A failed build whose outputs we couldn't read might be ours: no answer.
-    if (detail === undefined || detail === null || typeof detail !== "object") return "unknown";
+    if (detail === undefined) return "unknown";
     const paths = Object.values(detail.buildoutputs ?? {}).map((o) => o?.path);
     if (paths.includes(outPath) && typeof detail.buildstatus === "number" && FAILED_STATUSES.has(detail.buildstatus)) {
       return "failed";
@@ -629,11 +650,21 @@ export async function runBuildCheck(
     return null;
   };
 
+  /**
+   * Checks a batch and writes what it found. No row starts once the
+   * deadline has passed: those are left for the next run, and the rows
+   * already checked are still written. False when the run should stop.
+   */
   async function checkBatch(rows: CheckRow[]): Promise<boolean> {
-    const outcomes = new Array<Outcome>(rows.length);
+    const outcomes = new Array<Outcome | undefined>(rows.length);
     let next = 0;
+    let late = false;
     const worker = async () => {
       while (next < rows.length) {
+        if (now() >= options.deadline) {
+          late = true;
+          return;
+        }
         const i = next++;
         outcomes[i] = await checker.check(rows[i]!);
       }
@@ -642,7 +673,8 @@ export async function runBuildCheck(
 
     const verdicts: Array<{ row: CheckRow; failed: boolean }> = [];
     rows.forEach((row, i) => {
-      const outcome = outcomes[i]!;
+      const outcome = outcomes[i];
+      if (outcome === undefined) return;
       stats.scanned++;
       stats.outcomes[outcome]++;
       if (!isVerdict(outcome)) return;
@@ -657,7 +689,7 @@ export async function runBuildCheck(
         log(`no longer failed: ${row.attrPath} on ${row.system} (${row.outPath})`);
       }
     });
-    return write(verdicts);
+    return (await write(verdicts)) && !late;
   }
 
   /** False when the deadline passed while an import held the lock. */
@@ -700,9 +732,13 @@ export async function runBuildCheck(
   ]);
   if (recheck.rows.length > 0) {
     log(`re-checking ${recheck.rows.length} variants marked failed`);
-    if (!(await checkBatch(recheck.rows.map(toCheckRow)))) {
-      stats.stoppedEarly = "time budget used up";
-      return stats;
+    const all = recheck.rows.map(toCheckRow);
+    for (let i = 0; i < all.length; i += batchSize) {
+      if (!(await checkBatch(all.slice(i, i + batchSize)))) {
+        stats.stoppedEarly = "time budget used up";
+        warn(`stopped early (${stats.stoppedEarly}) after ${stats.scanned} variants; the rest stay unchecked for the next run`);
+        return stats;
+      }
     }
   }
 
