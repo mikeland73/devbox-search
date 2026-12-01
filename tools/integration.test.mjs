@@ -535,10 +535,18 @@ test("GET /v2/pkg for an unknown package is a bare 404", async () => {
 // the paths freed by removing the unversioned aliases (#80) behave.
 
 test("GET / is the home page, with the index's own numbers", async () => {
-  const res = await get("/");
+  // Both are edge-cached for five minutes, and separately: a `/` that
+  // something fetched the moment the deployment went live stays cached
+  // while migrate.yml, which starts on the same push, rewrites the rows
+  // behind it (0008 moved nodejs@latest off an alpha this way). What is
+  // checked is that the page agrees with the JSON it is built from, so ask
+  // for a fresh render of each: Vercel keys its cache on the full URL, and
+  // neither handler reads the query.
+  const fresh = `?fresh=${Date.now()}`;
+  const res = await get(`/${fresh}`);
   assert.equal(res.status, 200);
   assert.match(res.contentType, /^text\/html/);
-  const status = okJson(await get("/status.json"), "/status.json");
+  const status = okJson(await get(`/status.json${fresh}`), "/status.json");
   assert.ok(res.text.includes(status.counts.packages.toLocaleString("en-US")), "home page shows the package count");
   for (const l of status.latest_versions.slice(0, 5)) {
     if (l.version !== null) assert.ok(res.text.includes(l.version), `home page shows ${l.name} ${l.version}`);
