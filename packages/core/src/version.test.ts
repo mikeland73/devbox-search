@@ -4,7 +4,6 @@ import {
   compareVersions,
   compareSortKeys,
   isPrerelease,
-  parseLaxSemver,
   parseSemver,
   prerelease,
   sortKey,
@@ -188,14 +187,6 @@ describe("sortKey", () => {
 });
 
 describe("prerelease", () => {
-  test('"v"-prefixed lax semver', () => {
-    expect(prerelease("v2.1.0-pre")).toBe("pre");
-    expect(prerelease("v2.1.0-pre+meta")).toBe("pre");
-    expect(prerelease("v27.0.0-alpha.0.2.0")).toBe("alpha.0.2.0");
-    expect(prerelease("v1.2.3")).toBe("");
-    expect(prerelease("v1")).toBe("");
-  });
-
   test("PEP 440 pre-release and dev segments", () => {
     expect(prerelease("3.11.0a2")).toBe("a2");
     expect(prerelease("3.11.0-a2")).toBe("a2");
@@ -210,9 +201,12 @@ describe("prerelease", () => {
     expect(prerelease("2.1.DEV3")).toBe("dev3");
     expect(prerelease("1.0.post1.dev2")).toBe("dev2");
     expect(prerelease("1.0.0-dev")).toBe("dev");
+    expect(prerelease("1.0.0b1")).toBe("b1");
+    expect(prerelease("1.0.0-b1")).toBe("b1");
+    expect(prerelease("v2.1.0-pre")).toBe("pre");
   });
 
-  test("strict semver whose prerelease starts with a known tag", () => {
+  test("semver-shaped, with a prerelease that starts with a word tag", () => {
     // nodejs_27: the shape that resolved nodejs@latest to an alpha.
     expect(prerelease("27.0.0-alpha.0.2.0")).toBe("alpha.0.2.0");
     expect(prerelease("27.0.0-alpha.0.1.1")).toBe("alpha.0.1.1");
@@ -221,6 +215,9 @@ describe("prerelease", () => {
     expect(prerelease("1.0.0-ALPHA.1.2+build.5")).toBe("ALPHA.1.2");
     expect(prerelease("1.0.0-preview.3.1")).toBe("preview.3.1");
     expect(prerelease("1.0.0-dev.1")).toBe("dev.1");
+    expect(prerelease("v27.0.0-alpha.0.2.0")).toBe("alpha.0.2.0");
+    expect(prerelease("v2.1.0-pre+meta")).toBe("pre");
+    expect(prerelease("1.0-alpha.0.2")).toBe("alpha.0.2"); // partial versions too
   });
 
   test("trailing prerelease words", () => {
@@ -238,6 +235,12 @@ describe("prerelease", () => {
       "2.3.1-r2",
       "3.2.0-nightly",
       "0.20.1-git",
+      "v1.2.3",
+      "v1.2.2-0", // a "v" prefix does not make any suffix a prerelease
+      "v0.0.1-git",
+      "v0.7.5-hotfix.2",
+      "21.0.10-b1163.110", // single letters after a dash are not tags: a build number
+      "2.0.0-b.1.0",
       "1.0.0-alphax", // a tag must be followed by digits, a dot or the end
       "1.0.0-devel",
       "1.0.0-developer",
@@ -253,27 +256,6 @@ describe("prerelease", () => {
   test("isPrerelease", () => {
     expect(isPrerelease("3.11.0a2")).toBe(true);
     expect(isPrerelease("3.11.0")).toBe(false);
-  });
-});
-
-describe("parseLaxSemver", () => {
-  test('requires "v", allows partial versions, and checks identifiers', () => {
-    expect(parseLaxSemver("v1")).toEqual({ major: 1, minor: 0, patch: 0, prerelease: "", build: "" });
-    expect(parseLaxSemver("v1.2")).toEqual({ major: 1, minor: 2, patch: 0, prerelease: "", build: "" });
-    expect(parseLaxSemver("v1.2.3-rc.1+build.5")).toEqual({
-      major: 1,
-      minor: 2,
-      patch: 3,
-      prerelease: "rc.1",
-      build: "build.5",
-    });
-    expect(parseLaxSemver("1.2.3")).toBeNull(); // no leading v
-    expect(parseLaxSemver("v01.2.3")).toBeNull(); // leading zero
-    expect(parseLaxSemver("v1.2.3-01")).toBeNull(); // numeric identifier leading zero
-    expect(parseLaxSemver("v1.2.3-")).toBeNull();
-    expect(parseLaxSemver("v1.2.3+")).toBeNull();
-    expect(parseLaxSemver("v1.2.3-rc..1")).toBeNull();
-    expect(parseLaxSemver("v1.2.3.4")).toBeNull();
   });
 });
 

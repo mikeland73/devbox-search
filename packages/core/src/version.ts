@@ -221,41 +221,44 @@ const rePythonVersion =
   /^[\t\n\f\r ]*v?(?:(?:(?<epoch>[0-9]+)!)?(?<release>[0-9]+(?:\.[0-9]+)*)(?<pre>[-_.]?(?<pre_l>a|b|c|rc|alpha|beta|pre|preview)[-_.]?(?<pre_n>[0-9]+)?)?(?<post>(?:-(?<post_n1>[0-9]+))|(?:[-_.]?(?<post_l>post|rev|r)[-_.]?(?<post_n2>[0-9]+)?))?(?<dev>[-_.]?(?<dev_l>dev)[-_.]?(?<dev_n>[0-9]+)?)?)(?:\+(?<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?[\t\n\f\r ]*$/;
 
 /**
- * Strict SemVer whose first prerelease identifier is a known tag, optionally
- * followed by digits, with any tail after it: "27.0.0-alpha.0.2.0",
- * "1.5.0-RC.1", "2.0.0-beta1.2", "1.0.0-dev.1". The tag is matched
- * case-insensitively; the rest is ordinary SemVer 2.0.0 syntax.
+ * SemVer-shaped (optional "v", one to three numeric components) with a
+ * prerelease that starts with a word tag, optionally followed by digits, and
+ * any dotted tail: "27.0.0-alpha.0.2.0", "v1.5.0-RC.1", "2.0.0-beta1.2",
+ * "1.0.0-dev.1". The tag is matched case-insensitively.
+ *
+ * Single-letter tags (a, b, c) are left out: after a dash in nixpkgs they are
+ * as often build numbers ("21.0.10-b1163.110") as betas, and the PEP 440 rule
+ * already catches the betas ("1.0.0-b1").
  */
-const reSemverTaggedPrerelease =
-  /^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-((?:a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]*(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/i;
+const reTaggedPrerelease =
+  /^v?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,2}-((?:rc|alpha|beta|pre|preview|dev)[0-9]*(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/i;
 
 /**
  * Returns the prerelease portion of a version, or "" if the version is a
  * release. A version is a prerelease when any of these holds:
  *
- *   1. It is "v"-prefixed lax SemVer (parseLaxSemver) with a prerelease.
- *   2. It parses as PEP 440 with a pre-release segment ("3.11.0a2",
+ *   1. It parses as PEP 440 with a pre-release segment ("3.11.0a2",
  *      "1.0-rc.1") or a dev segment ("1.0.0.dev1", "2.1-dev").
- *   3. It is strict SemVer whose prerelease starts with a known tag
- *      (reSemverTaggedPrerelease).
- *   4. It ends in alpha, beta, pre, preview or rc ("foo-alpha").
+ *   2. It is SemVer-shaped with a prerelease that starts with a word tag
+ *      (reTaggedPrerelease).
+ *   3. It ends in alpha, beta, pre, preview or rc ("foo-alpha").
  *
- * Other SemVer prereleases are deliberately releases here: nixpkgs uses
- * "1.2.3-unstable-DATE" for snapshots and "1.2.3-1" for packaging revisions.
+ * Any other SemVer prerelease is a release here, with or without a "v":
+ * nixpkgs uses "1.2.3-unstable-DATE" for snapshots, "1.2.3-1" for packaging
+ * revisions, and suffixes like "-git" or "-hotfix.2".
  *
  * The stored flag is written once per version (the importer inserts with ON
  * CONFLICT DO NOTHING), so a change to these rules needs a data migration
- * that re-flags existing rows, like drizzle/0008_prerelease_backfill.sql.
+ * that recomputes existing rows, like drizzle/0008_prerelease_backfill.sql.
+ * That migration encodes these rules as SQL; migration.live.test.ts keeps the
+ * two in step.
  */
 export function prerelease(v: string): string {
-  const lax = parseLaxSemver(v);
-  if (lax !== null) return lax.prerelease;
-
   const pep440 = rePythonVersion.exec(v.toLowerCase())?.groups;
   const pep440Pre = pep440?.["pre"] || pep440?.["dev"];
   if (pep440Pre !== undefined && pep440Pre !== "") return pep440Pre.replace(/^[-_.]+/, "");
 
-  const tagged = reSemverTaggedPrerelease.exec(v);
+  const tagged = reTaggedPrerelease.exec(v);
   if (tagged !== null) return tagged[1]!;
 
   for (const s of ["alpha", "beta", "pre", "preview", "rc"]) {
@@ -272,83 +275,6 @@ export function isPrerelease(v: string): boolean {
 // ---------------------------------------------------------------------------
 // Semver parsing
 // ---------------------------------------------------------------------------
-
-export interface LaxSemver {
-  major: number;
-  minor: number;
-  patch: number;
-  /** Prerelease identifiers without the leading "-", or "". */
-  prerelease: string;
-  /** Build metadata without the leading "+", or "". */
-  build: string;
-}
-
-/**
- * Parses a "v"-prefixed version with lax rules: the leading "v" is
- * mandatory, minor and patch are optional ("v1" == "v1.0.0"), and
- * prerelease/build identifiers follow SemVer syntax. Returns null when
- * invalid. Used by prerelease().
- */
-export function parseLaxSemver(v: string): LaxSemver | null {
-  if (!v.startsWith("v")) return null;
-  let rest = v.slice(1);
-
-  const parseInt_ = (s: string): [string, string] | null => {
-    let i = 0;
-    while (i < s.length && isDigit(s[i]!)) i++;
-    if (i === 0) return null;
-    if (s[0] === "0" && i !== 1) return null;
-    return [s.slice(0, i), s.slice(i)];
-  };
-
-  const major = parseInt_(rest);
-  if (major === null) return null;
-  rest = major[1];
-
-  let minor: string = "0";
-  let patch: string = "0";
-  if (rest.startsWith(".")) {
-    const m = parseInt_(rest.slice(1));
-    if (m === null) return null;
-    minor = m[0];
-    rest = m[1];
-    if (rest.startsWith(".")) {
-      const p = parseInt_(rest.slice(1));
-      if (p === null) return null;
-      patch = p[0];
-      rest = p[1];
-    }
-  }
-
-  let pre = "";
-  if (rest.startsWith("-")) {
-    const end = rest.indexOf("+");
-    pre = end === -1 ? rest.slice(1) : rest.slice(1, end);
-    rest = end === -1 ? "" : rest.slice(end);
-    for (const id of pre.split(".")) {
-      if (id === "" || !/^[0-9A-Za-z-]+$/.test(id)) return null;
-      if (/^[0-9]+$/.test(id) && id.length > 1 && id[0] === "0") return null;
-    }
-  }
-
-  let build = "";
-  if (rest.startsWith("+")) {
-    build = rest.slice(1);
-    rest = "";
-    for (const id of build.split(".")) {
-      if (id === "" || !/^[0-9A-Za-z-]+$/.test(id)) return null;
-    }
-  }
-
-  if (rest !== "") return null;
-  return {
-    major: Number(major[0]),
-    minor: Number(minor),
-    patch: Number(patch),
-    prerelease: pre,
-    build,
-  };
-}
 
 export interface Semver {
   major: number;

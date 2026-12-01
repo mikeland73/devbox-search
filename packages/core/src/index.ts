@@ -7,9 +7,7 @@ export {
   splitVersionComponents,
   prerelease,
   isPrerelease,
-  parseLaxSemver,
   parseSemver,
-  type LaxSemver,
   type Semver,
 } from "./version.js";
 export {

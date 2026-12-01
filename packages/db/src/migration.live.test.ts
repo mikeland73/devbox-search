@@ -255,71 +255,99 @@ describe("schema behavior", () => {
 });
 
 /**
- * drizzle/0008_prerelease_backfill.sql is a one-off UPDATE that re-flags
- * stored versions under the current prerelease rules. It ran (on an empty
- * table) in beforeAll; here it is re-run over rows stored with the flags they
- * had before it, and must land exactly where isPrerelease() does.
+ * drizzle/0008_prerelease_backfill.sql is a one-off UPDATE that recomputes
+ * every stored prerelease flag with SQL versions of prerelease()'s rules. It
+ * ran (on an empty table) in beforeAll; here it is re-run over rows stored
+ * with both flags, and every row must land where isPrerelease() does.
  */
 describe("0008_prerelease_backfill", () => {
   const backfillSql = readFileSync(join(MIGRATIONS_FOLDER, "0008_prerelease_backfill.sql"), "utf8");
 
-  test("flags exactly what isPrerelease() flags, and unflags nothing", async () => {
-    // [version, flag stored before the backfill]
-    const vectors: Array<[string, boolean]> = [
-      // Stored as releases; prereleases now.
-      ["27.0.0-alpha.0.2.0", false],
-      ["27.0.0-alpha.0.1.1", false],
-      ["2.0.0-beta1.2", false],
-      ["1.0.0-ALPHA.1.2+build.5", false],
-      ["1.0.0-preview.3.1", false],
-      ["1.0.0.dev1", false],
-      ["0.9.dev0", false],
-      ["2.1-dev", false],
-      ["2.1.DEV3", false],
-      ["1.0.post1.dev2", false],
-      ["1.0.0-dev.1", false],
-      [" 1.0.dev1\t", false],
-      // Already prereleases; must stay flagged.
-      ["3.11.0a2", true],
-      ["1.0.0-rc.1", true],
-      ["v2.1.0-pre", true],
-      ["foo-alpha", true],
-      ["1.1.1a", true],
-      // Releases before and after.
-      ["26.13.1", false],
-      ["0.9.0-unstable-2025-10-03", false],
-      ["4.0.0-1", false],
-      ["2.3.1-r2", false],
-      ["3.2.0-nightly", false],
-      ["1.0.0-alphax", false],
-      ["1.0.0-devel", false],
-      ["1.1.1w", false],
-      ["2024-01-05", false],
-      ["unstable-2023-04-01", false],
-    ];
-    await db.exec(`INSERT INTO packages (name) VALUES ('prerelease-backfill')`);
-    const pkgId = (await rows<{ id: number }>(`SELECT id FROM packages WHERE name = 'prerelease-backfill'`))[0]!.id;
-    for (const [v, before] of vectors) {
+  /** Stores each version once per package with the given flag, runs the backfill, returns the mismatches. */
+  async function mismatches(name: string, versions: string[], storedFlag: (i: number) => boolean) {
+    await db.query(`INSERT INTO packages (name) VALUES ($1)`, [name]);
+    const pkgId = (await rows<{ id: number }>(`SELECT id FROM packages WHERE name = $1`, [name]))[0]!.id;
+    const unique = [...new Set(versions)];
+    for (const [i, v] of unique.entries()) {
       await db.query(`INSERT INTO versions (package_id, version, sort_key, prerelease) VALUES ($1, $2, $3, $4)`, [
         pkgId,
         v,
         Buffer.from(sortKey(v)),
-        before,
+        storedFlag(i),
       ]);
     }
-
     await db.exec(backfillSql);
-
     const after = await rows<{ version: string; prerelease: boolean }>(
       `SELECT version, prerelease FROM versions WHERE package_id = $1`,
       [pkgId],
     );
-    const got = Object.fromEntries(after.map((r) => [r.version, r.prerelease]));
-    const want = Object.fromEntries(vectors.map(([v]) => [v, isPrerelease(v)]));
-    expect(got).toEqual(want);
-    // The vectors cover all three outcomes, so the comparison means something.
-    expect(vectors.filter(([v, before]) => !before && isPrerelease(v)).length).toBeGreaterThan(5);
-    expect(vectors.filter(([, before]) => before).length).toBeGreaterThan(3);
-    expect(vectors.filter(([v]) => !isPrerelease(v)).length).toBeGreaterThan(5);
+    expect(after).toHaveLength(unique.length);
+    return after.filter((r) => r.prerelease !== isPrerelease(r.version)).map((r) => r.version);
+  }
+
+  const vectors = [
+    // Prereleases.
+    "27.0.0-alpha.0.2.0",
+    "2.0.0-beta1.2",
+    "1.0.0-ALPHA.1.2+build.5",
+    "1.0.0-preview.3.1",
+    "v1.5.0-RC.1",
+    "v2.1.0-pre",
+    "1.0-alpha.0.2",
+    "1.0.0.dev1",
+    "0.9.dev0",
+    "2.1-dev",
+    "2.1.DEV3",
+    "1.0.post1.dev2",
+    "1.0.0-dev.1",
+    " 1.0.dev1\t",
+    "3.11.0a2",
+    "1.0.0b1",
+    "1.0.0-b1",
+    "1.0.0-rc.1",
+    "foo-alpha",
+    "1.1.1a",
+    // Releases.
+    "26.13.1",
+    "v1.2.2-0",
+    "v0.0.1-git",
+    "v0.7.5-hotfix.2",
+    "21.0.10-b1163.110",
+    "2.0.0-b.1.0",
+    "0.9.0-unstable-2025-10-03",
+    "4.0.0-1",
+    "2.3.1-r2",
+    "3.2.0-nightly",
+    "1.0.0-alphax",
+    "1.0.0-devel",
+    "1.1.1w",
+    "2024-01-05",
+    "unstable-2023-04-01",
+  ];
+
+  test("flags every vector where isPrerelease() does, whatever was stored", async () => {
+    expect(vectors.filter(isPrerelease).length).toBeGreaterThan(10);
+    expect(vectors.filter((v) => !isPrerelease(v)).length).toBeGreaterThan(10);
+    expect(await mismatches("prerelease-backfill-was-false", vectors, () => false)).toEqual([]);
+    expect(await mismatches("prerelease-backfill-was-true", vectors, () => true)).toEqual([]);
   });
+
+  test("agrees with isPrerelease() on generated version strings", async () => {
+    // Version-shaped strings built from the pieces the rules care about. A
+    // fixed-seed PRNG keeps the run reproducible.
+    const pieces = ["", "v", "0", "1", "27", "01", ".", "-", "_", "+", "!", " ", "\t", "a", "b", "c", "rc", "RC",
+      "alpha", "Beta", "pre", "preview", "dev", "DEV", "post", "rev", "r", "unstable", "git", "x", "1.2.3", "0.2.0",
+      "2024-01-05", "build"];
+    let seed = 12345;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const generated: string[] = [];
+    for (let i = 0; i < 4000; i++) {
+      let v = next() < 0.5 ? "1.2.3" : "";
+      const n = 1 + Math.floor(next() * 6);
+      for (let k = 0; k < n; k++) v += pieces[Math.floor(next() * pieces.length)];
+      if (v !== "") generated.push(v);
+    }
+    expect(generated.filter(isPrerelease).length).toBeGreaterThan(200);
+    expect(await mismatches("prerelease-backfill-generated", generated, (i) => i % 2 === 0)).toEqual([]);
+  }, 120_000);
 });
