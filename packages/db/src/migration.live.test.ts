@@ -11,8 +11,10 @@
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { sortKey } from "@devbox-search/core";
-import { migrationStatements } from "./migrate.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isPrerelease, sortKey } from "@devbox-search/core";
+import { MIGRATIONS_FOLDER, migrationStatements } from "./migrate.js";
 
 let db: PGlite;
 
@@ -250,4 +252,102 @@ describe("schema behavior", () => {
     const left = await rows(`SELECT 1 FROM versions WHERE package_id = $1`, [pkgId]);
     expect(left).toHaveLength(0);
   });
+});
+
+/**
+ * drizzle/0008_prerelease_backfill.sql is a one-off UPDATE that recomputes
+ * every stored prerelease flag with SQL versions of prerelease()'s rules. It
+ * ran (on an empty table) in beforeAll; here it is re-run over rows stored
+ * with both flags, and every row must land where isPrerelease() does.
+ */
+describe("0008_prerelease_backfill", () => {
+  const backfillSql = readFileSync(join(MIGRATIONS_FOLDER, "0008_prerelease_backfill.sql"), "utf8");
+
+  /** Stores each version once per package with the given flag, runs the backfill, returns the mismatches. */
+  async function mismatches(name: string, versions: string[], storedFlag: (i: number) => boolean) {
+    await db.query(`INSERT INTO packages (name) VALUES ($1)`, [name]);
+    const pkgId = (await rows<{ id: number }>(`SELECT id FROM packages WHERE name = $1`, [name]))[0]!.id;
+    const unique = [...new Set(versions)];
+    for (const [i, v] of unique.entries()) {
+      await db.query(`INSERT INTO versions (package_id, version, sort_key, prerelease) VALUES ($1, $2, $3, $4)`, [
+        pkgId,
+        v,
+        Buffer.from(sortKey(v)),
+        storedFlag(i),
+      ]);
+    }
+    await db.exec(backfillSql);
+    const after = await rows<{ version: string; prerelease: boolean }>(
+      `SELECT version, prerelease FROM versions WHERE package_id = $1`,
+      [pkgId],
+    );
+    expect(after).toHaveLength(unique.length);
+    return after.filter((r) => r.prerelease !== isPrerelease(r.version)).map((r) => r.version);
+  }
+
+  const vectors = [
+    // Prereleases.
+    "27.0.0-alpha.0.2.0",
+    "2.0.0-beta1.2",
+    "1.0.0-ALPHA.1.2+build.5",
+    "1.0.0-preview.3.1",
+    "v1.5.0-RC.1",
+    "v2.1.0-pre",
+    "1.0-alpha.0.2",
+    "1.0.0.dev1",
+    "0.9.dev0",
+    "2.1-dev",
+    "2.1.DEV3",
+    "1.0.post1.dev2",
+    "1.0.0-dev.1",
+    " 1.0.dev1\t",
+    "3.11.0a2",
+    "1.0.0b1",
+    "1.0.0-b1",
+    "1.0.0-rc.1",
+    "foo-alpha",
+    "1.1.1a",
+    // Releases.
+    "26.13.1",
+    "v1.2.2-0",
+    "v0.0.1-git",
+    "v0.7.5-hotfix.2",
+    "21.0.10-b1163.110",
+    "2.0.0-b.1.0",
+    "0.9.0-unstable-2025-10-03",
+    "4.0.0-1",
+    "2.3.1-r2",
+    "3.2.0-nightly",
+    "1.0.0-alphax",
+    "1.0.0-devel",
+    "1.1.1w",
+    "2024-01-05",
+    "unstable-2023-04-01",
+  ];
+
+  test("flags every vector where isPrerelease() does, whatever was stored", async () => {
+    expect(vectors.filter(isPrerelease).length).toBeGreaterThan(10);
+    expect(vectors.filter((v) => !isPrerelease(v)).length).toBeGreaterThan(10);
+    expect(await mismatches("prerelease-backfill-was-false", vectors, () => false)).toEqual([]);
+    expect(await mismatches("prerelease-backfill-was-true", vectors, () => true)).toEqual([]);
+  });
+
+  test("agrees with isPrerelease() on generated version strings", async () => {
+    // Version-shaped strings built from the pieces the rules care about. A
+    // fixed-seed PRNG keeps the run reproducible.
+    const pieces = ["", "v", "0", "1", "27", "01", ".", "-", "_", "+", "!", " ", "\t", "a", "b", "c", "rc", "RC",
+      "alpha", "Beta", "pre", "preview", "dev", "DEV", "post", "rev", "r", "unstable", "git", "x", "1.2.3", "0.2.0",
+      "2024-01-05", "build"];
+    let seed = 12345;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const generated: string[] = [];
+    for (let i = 0; i < 4000; i++) {
+      let v = next() < 0.5 ? "1.2.3" : "";
+      const n = 1 + Math.floor(next() * 6);
+      for (let k = 0; k < n; k++) v += pieces[Math.floor(next() * pieces.length)];
+      if (v !== "") generated.push(v);
+    }
+    expect(generated.filter(isPrerelease).length).toBeGreaterThan(200);
+    expect(await mismatches("prerelease-backfill-generated", generated, (i) => i % 2 === 0)).toEqual([]);
+  }, 120_000);
 });

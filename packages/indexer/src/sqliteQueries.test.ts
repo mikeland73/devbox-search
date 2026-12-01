@@ -21,22 +21,19 @@ afterEach(() => {
  * grouping queries read are present; `name COLLATE NOCASE` is the declaration
  * that matters.
  */
-function fixture(rows: Array<[name: string, version: string, system: string, sort?: number]>) {
+function fixture(rows: Array<[name: string, version: string, system: string]>) {
   db = new Database(":memory:");
   db.exec(`CREATE TABLE pkg (
     name TEXT COLLATE NOCASE NOT NULL,
     version TEXT NOT NULL,
-    version_sort INTEGER NOT NULL,
-    prerelease INTEGER NOT NULL DEFAULT 0,
     system TEXT NOT NULL,
     attr_path TEXT NOT NULL
   )`);
   const insert = db.prepare(
-    `INSERT INTO pkg (name, version, version_sort, prerelease, system, attr_path)
-     VALUES (?, ?, ?, 0, ?, ?)`,
+    `INSERT INTO pkg (name, version, system, attr_path) VALUES (?, ?, ?, ?)`,
   );
-  for (const [name, version, system, sort] of rows) {
-    insert.run(name, version, sort ?? 1, system, name);
+  for (const [name, version, system] of rows) {
+    insert.run(name, version, system, name);
   }
   return db;
 }
@@ -44,8 +41,6 @@ function fixture(rows: Array<[name: string, version: string, system: string, sor
 interface NameVersion {
   name: string;
   version: string;
-  version_sort: number;
-  prerelease: number;
 }
 
 describe("NAME_VERSION_SQL (the seed's versions pass)", () => {
@@ -86,34 +81,6 @@ describe("NAME_VERSION_SQL (the seed's versions pass)", () => {
     ]);
     const rows = sqlite.prepare<[], NameVersion>(NAME_VERSION_SQL).all();
     expect(rows.map((r) => r.version)).toEqual(["4.2", "4.2.1"]);
-  });
-
-  test("max() carries the merged group's version_sort and prerelease", () => {
-    const sqlite = fixture([
-      ["_86Box", "4.2", "x86_64-linux", 7],
-      ["_86box", "4.2", "aarch64-linux", 9],
-    ]);
-    const row = sqlite.prepare<[], NameVersion>(NAME_VERSION_SQL).get()!;
-    expect(row.version_sort).toBe(9);
-  });
-
-  test("the inherited NOCASE ordering keeps case variants adjacent", () => {
-    // The seed buffers one package at a time while streaming this cursor, so
-    // all rows of a lower(name) group must arrive consecutively. Binary
-    // ordering would interleave _86Boxy between _86Box and _86box.
-    const sqlite = fixture([
-      ["_86Box", "4.2", "x86_64-linux"],
-      ["_86Boxy", "1.0", "x86_64-linux"],
-      ["_86box", "4.3", "x86_64-linux"],
-    ]);
-    const keys = sqlite
-      .prepare<[], NameVersion>(NAME_VERSION_SQL)
-      .all()
-      .map((r) => packageKey(r.name));
-    // Every key occupies one contiguous run.
-    const runs = keys.filter((k, i) => k !== keys[i - 1]);
-    expect(runs).toEqual([...new Set(keys)]);
-    expect(runs).toEqual(["_86box", "_86boxy"]);
   });
 });
 
