@@ -81,6 +81,38 @@ gh workflow run backfill.yml -f since=2025-10-01 -f through_seq=<seq> -f dry_run
   the original value.
 - A year is ~377 commits: 38 batches of 10, ~10 min each, 20 at a time.
 
+### Marking builds that failed on Hydra
+
+An eval can't tell whether a package builds. When Hydra fails to build one
+(hadolint 2.15.1 in #120: a dependency stopped compiling), its store path
+never reaches cache.nixos.org and devbox has to build it locally, which
+fails. After each import, `cli.js check-builds` sets
+`variants.build_failed_at` on such variants and `build_checked_at` on every
+variant it reached a verdict for (`packages/indexer/src/buildCheck.ts`).
+
+- **It only marks on proof.** The output path must be missing from the
+  cache *and* Hydra must have a finished build of exactly that output path
+  with status 1 (failed) or 2 (dependency failed). Unfree packages and
+  systems Hydra skips have no such build, so they're never marked. Any
+  error leaves the row unchecked instead, so trouble on Hydra's side can
+  only miss a failure.
+- **It's cheap.** Paths listed in the release's `store-paths.xz` (one
+  download per commit, same bucket as discover) need no request; most
+  others are one cache HEAD. Only paths missing from both ask Hydra, one
+  request at a time.
+- **It never fails the run over Hydra or the cache.** Retries, slow-downs
+  (429/503 double the gap between requests), give-ups and the circuit
+  breaker (5 inconclusive requests in a row stop that service for the run)
+  are `::warning::` annotations, and the job summary has a table of
+  outcomes and per-service request counts. Rows left unchecked are retried
+  on the next run, for commits imported in the last 7 days.
+- **Marks heal.** A mark from the last 14 days is re-checked after 12 hours
+  and cleared if the path is now in the cache or Hydra's retry succeeded.
+  An import that writes a new store path for a variant clears both columns,
+  so the new path gets a fresh check.
+- A path missing from the cache with no failed build, in a commit imported
+  under 3 days ago, stays unchecked ("pending"): Hydra may still be on it.
+
 ### Reading the numbers
 
 - `commits.committed_at` is the **nixpkgs commit date**, not when the row

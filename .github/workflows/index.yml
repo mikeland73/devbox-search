@@ -211,6 +211,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node packages/indexer/dist/cli.js import --dir evals
 
+      # Marks variants Hydra failed to build (buildCheck.ts, #120). Trouble
+      # with Hydra or the cache only warns: those rows stay unchecked and the
+      # next run asks again. A database error still fails the step.
+      - name: Check builds
+        timeout-minutes: 30
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+        run: node packages/indexer/dist/cli.js check-builds --max-minutes 20
+
       - name: Summary
         if: always()
         run: node packages/indexer/dist/cli.js status >> "$GITHUB_STEP_SUMMARY"

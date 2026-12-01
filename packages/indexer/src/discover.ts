@@ -12,7 +12,7 @@
  * calls per day.
  */
 
-const NIX_RELEASES_URL = "https://nix-releases.s3.eu-west-1.amazonaws.com/";
+export const NIX_RELEASES_URL = "https://nix-releases.s3.eu-west-1.amazonaws.com/";
 const GITHUB_COMMIT_URL = "https://api.github.com/repos/NixOS/nixpkgs/commits/";
 
 /** Same expression the Go indexer used. */

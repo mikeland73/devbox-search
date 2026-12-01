@@ -21,6 +21,7 @@ import { evalRows } from "./import.js";
 import { applyBackfill, assertEvalsComplete, planBackfill, type BackfillDb, type BackfillEval } from "./backfill.js";
 import { packageKey, toVersionRow } from "./seedTransform.js";
 import * as SQL from "./importSql.js";
+import { BuildChecker, HttpService, LOCK_TRY, runBuildCheck, WRITE_VERDICTS, type BuildCheckDb } from "./buildCheck.js";
 
 let db: PGlite;
 
@@ -34,7 +35,9 @@ afterEach(async () => {
 });
 
 /** A minimal nix-env eval fixture: attrPath -> version. */
-function evalJson(entries: Record<string, { version: string; broken?: boolean; summary?: string }>) {
+function evalJson(
+  entries: Record<string, { version: string; broken?: boolean; summary?: string; storeHash?: string }>,
+) {
   const out: Record<string, unknown> = {};
   for (const [attrPath, spec] of Object.entries(entries)) {
     out[attrPath] = {
@@ -43,7 +46,7 @@ function evalJson(entries: Record<string, { version: string; broken?: boolean; s
       version: spec.version,
       system: "x86_64-linux",
       outputName: "out",
-      outputs: { out: `/nix/store/${"a".repeat(32)}-${attrPath}-${spec.version}` },
+      outputs: { out: `/nix/store/${spec.storeHash ?? "a".repeat(32)}-${attrPath}-${spec.version}` },
       meta: {
         description: spec.summary ?? "a package",
         broken: spec.broken ?? false,
@@ -914,5 +917,150 @@ describe("backfill (hidden-only evals of already-imported commits)", () => {
         );
       }
     });
+  });
+});
+
+describe("build status (check-builds)", () => {
+  const HADOLINT = "h".repeat(32);
+  const HELLO = "e".repeat(32);
+  const outOf = (hash: string, name: string) => `/nix/store/${hash}-${name}`;
+
+  /**
+   * cache.nixos.org has `cached`; Hydra failed (dependency failed) to build
+   * `failed`. Anything else is missing with no Hydra build, like an unfree
+   * package. `cacheDown` makes the cache answer 500 to everything.
+   */
+  function checker(opts: { cached: string[]; failed: string[]; cacheDown?: boolean }) {
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith(".narinfo")) {
+        if (opts.cacheDown === true) return new Response(null, { status: 500 });
+        const hash = url.slice(url.lastIndexOf("/") + 1, -".narinfo".length);
+        return new Response(null, { status: opts.cached.includes(hash) ? 200 : 404 });
+      }
+      const job = /job=([^&]+)/.exec(url);
+      if (job !== null) {
+        const attr = decodeURIComponent(job[1]!).replace(/\.x86_64-linux$/, "");
+        const path = opts.failed.find((p) => p.includes(`-${attr}-`));
+        return Response.json(path === undefined ? [] : [{ id: 7, finished: 1, buildstatus: 2 }]);
+      }
+      if (url.endsWith("/build/7")) {
+        return Response.json({ buildstatus: 2, buildoutputs: { out: { path: opts.failed[0] } } });
+      }
+      return new Response(null, { status: 404 });
+    };
+    const deps = { fetch: fetchImpl, sleep: async () => {}, now: () => Date.now(), warn: () => {} };
+    const cache = new HttpService({ name: "cache", minIntervalMs: 0, maxAttempts: 1, breakAfter: 100 }, deps);
+    const hydra = new HttpService({ name: "hydra", minIntervalMs: 0, maxAttempts: 1 }, deps);
+    return new BuildChecker(cache, hydra, null);
+  }
+
+  const pgliteDb: BuildCheckDb = { query: async <R>(sql: string, params?: unknown[]) => db.query<R>(sql, params) };
+
+  const run = (c: BuildChecker, dbImpl: BuildCheckDb = pgliteDb, sleep = async (_ms: number) => {}) =>
+    runBuildCheck(dbImpl, c, { windowDays: 7, deadline: Date.now() + 60_000, sleep, lockRetryMs: 1 }, () => {});
+
+  const status = () =>
+    rows<{ attr_path: string; failed: boolean; checked: boolean }>(
+      `SELECT attr_path, build_failed_at IS NOT NULL AS failed, build_checked_at IS NOT NULL AS checked
+       FROM variants ORDER BY attr_path`,
+    );
+
+  async function importDay(n: number, entries: Parameters<typeof evalJson>[0]) {
+    await runImport(evalJson(entries), HASH(n), DAY(n), "x86_64-linux");
+  }
+
+  test("marks a failed build, records a cached one, and leaves the inconclusive unchecked", async () => {
+    await importDay(1, {
+      hadolint: { version: "2.15.1", storeHash: HADOLINT },
+      hello: { version: "2.12.1", storeHash: HELLO },
+      vscode: { version: "1.99.0", storeHash: "v".repeat(32) },
+    });
+    const stats = await run(checker({ cached: [HELLO], failed: [outOf(HADOLINT, "hadolint-2.15.1")] }));
+
+    expect(stats.outcomes).toMatchObject({ failed: 1, cached: 1, pending: 1 });
+    expect(stats.marked).toBe(1);
+    // vscode: missing, no Hydra build, imported just now: asked again next run.
+    expect(await status()).toEqual([
+      { attr_path: "hadolint", failed: true, checked: true },
+      { attr_path: "hello", failed: false, checked: true },
+      { attr_path: "vscode", failed: false, checked: false },
+    ]);
+  });
+
+  test("a cache that doesn't answer writes nothing", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    const stats = await run(checker({ cached: [], failed: [outOf(HADOLINT, "hadolint-2.15.1")], cacheDown: true }));
+    expect(stats.outcomes.inconclusive).toBe(1);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: false }]);
+  });
+
+  test("a new store path clears the verdict; the same store path keeps it", async () => {
+    await importDay(1, {
+      hadolint: { version: "2.15.1", storeHash: HADOLINT },
+      hello: { version: "2.12.1", storeHash: HELLO },
+    });
+    await run(checker({ cached: [HELLO], failed: [outOf(HADOLINT, "hadolint-2.15.1")] }));
+
+    // Day 2: hadolint is rebuilt (new store path); hello's content changes
+    // but its store path doesn't (only its description moved).
+    await importDay(2, {
+      hadolint: { version: "2.15.1", storeHash: "n".repeat(32) },
+      hello: { version: "2.12.1", storeHash: HELLO, summary: "a friendlier package" },
+    });
+    expect(await status()).toEqual([
+      { attr_path: "hadolint", failed: false, checked: false },
+      { attr_path: "hello", failed: false, checked: true },
+    ]);
+  });
+
+  test("a mark is re-checked, and cleared once the path is in the cache", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    await run(checker({ cached: [], failed: [outOf(HADOLINT, "hadolint-2.15.1")] }));
+    const firstMarked = await rows<{ at: string }>(`SELECT build_failed_at::text AS at FROM variants`);
+
+    // Not due yet: checked moments ago.
+    const notDue = await run(checker({ cached: [HADOLINT], failed: [] }));
+    expect(notDue.scanned).toBe(0);
+
+    // Still failing a day later: stays marked, from the time first marked.
+    await db.exec(`UPDATE variants SET build_checked_at = now() - interval '1 day'`);
+    await run(checker({ cached: [], failed: [outOf(HADOLINT, "hadolint-2.15.1")] }));
+    expect(await rows(`SELECT build_failed_at::text AS at FROM variants`)).toEqual(firstMarked);
+
+    // Hydra's retry succeeded: the path is in the cache now.
+    await db.exec(`UPDATE variants SET build_checked_at = now() - interval '1 day'`);
+    const stats = await run(checker({ cached: [HADOLINT], failed: [] }));
+    expect(stats.cleared).toBe(1);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: true }]);
+  });
+
+  test("a verdict for a store path an import has since replaced is not written", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    const [variant] = await rows<{ id: number }>(`SELECT id FROM variants`);
+    await db.query(WRITE_VERDICTS, [[variant!.id], ["n".repeat(32)], [true]]);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: false }]);
+  });
+
+  test("waits for an import holding the index lock, then writes", async () => {
+    await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO } });
+    let busy = 2;
+    const sleeps: number[] = [];
+    const locking: BuildCheckDb = {
+      query: async <R>(sql: string, params?: unknown[]) =>
+        sql === LOCK_TRY && busy-- > 0 ? { rows: [{ locked: false } as R] } : db.query<R>(sql, params),
+    };
+    await run(checker({ cached: [HELLO], failed: [] }), locking, async (ms: number) => {
+      sleeps.push(ms);
+    });
+    expect(sleeps).toHaveLength(2);
+    expect(await status()).toEqual([{ attr_path: "hello", failed: false, checked: true }]);
+  });
+
+  test("only commits imported inside the window are checked", async () => {
+    await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO } });
+    await db.exec(`UPDATE commits SET imported_at = now() - interval '30 days'`);
+    const stats = await run(checker({ cached: [HELLO], failed: [] }));
+    expect(stats.scanned).toBe(0);
   });
 });

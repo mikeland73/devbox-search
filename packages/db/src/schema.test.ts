@@ -63,7 +63,12 @@ describe("schema invariants", () => {
 
   test("variants has no redundant version_id index (identity_key leads with it)", () => {
     const names = getTableConfig(variants).indexes.map((i) => i.config.name);
-    expect(names).toEqual(["variants_identity_key", "variants_attr_path_idx"]);
+    expect(names).toEqual([
+      "variants_identity_key",
+      "variants_attr_path_idx",
+      "variants_build_unchecked_idx",
+      "variants_build_failed_idx",
+    ]);
   });
 
   test("packages.name uniqueness is exact-case; lower(name) is indexed but not constrained", () => {

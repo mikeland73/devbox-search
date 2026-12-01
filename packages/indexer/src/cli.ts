@@ -12,6 +12,10 @@
  *                   [--dry-run] [--allow-failed-evals]
  *                                 write history from hidden-only evals (backfill.ts);
  *                                 refuses if any commit/system in the window lacks one
+ *   cli.js check-builds [--window-days 7] [--max-minutes 20]
+ *                                 mark variants Hydra failed to build (buildCheck.ts),
+ *                                 for commits imported in the window; never fails
+ *                                 over Hydra or cache trouble, which only warns
  *   cli.js status                 a markdown summary of the index
  */
 
@@ -31,6 +35,7 @@ import {
   type ExpectedCommit,
 } from "./backfill.js";
 import { copyRows } from "./copy.js";
+import { createChecker, runBuildCheck, summarize, type BuildCheckDb } from "./buildCheck.js";
 import { readEvalArchive } from "./readEval.js";
 
 function arg(name: string): string | undefined {
@@ -328,6 +333,32 @@ async function cmdBackfill(): Promise<void> {
   }
 }
 
+async function cmdCheckBuilds(): Promise<void> {
+  const windowDays = Number(arg("window-days") ?? "7");
+  const maxMinutes = Number(arg("max-minutes") ?? "20");
+  if (!(windowDays > 0) || !(maxMinutes > 0)) {
+    console.error("--window-days and --max-minutes must be positive numbers");
+    process.exit(2);
+  }
+  const checker = createChecker();
+  const { pool } = createImportClient();
+  // One connection: each batch's write is a BEGIN/lock/UPDATE/COMMIT on it.
+  const client = await pool.connect();
+  try {
+    const db: BuildCheckDb = {
+      query: async <R>(sql: string, params?: unknown[]) => ({ rows: (await client.query(sql, params)).rows as R[] }),
+    };
+    const stats = await runBuildCheck(db, checker, { windowDays, deadline: Date.now() + maxMinutes * 60_000 });
+    const summary = summarize(stats, [checker.cache, checker.hydra]);
+    console.log(summary);
+    const file = process.env["GITHUB_STEP_SUMMARY"];
+    if (file !== undefined && file !== "") appendFileSync(file, summary);
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
 async function cmdStatus(): Promise<void> {
   const { pool } = createImportClient();
   try {
@@ -338,6 +369,7 @@ async function cmdStatus(): Promise<void> {
       UNION ALL SELECT 'meta', count(*)::text FROM meta
       UNION ALL SELECT 'variants', count(*)::text FROM variants
       UNION ALL SELECT 'open ranges', count(*)::text FROM variant_ranges WHERE last_seq IS NULL
+      UNION ALL SELECT 'variants marked build failed', count(*)::text FROM variants WHERE build_failed_at IS NOT NULL
     `);
     const head = await pool.query<{ seq: number; hash: string; committed_at: Date }>(
       `SELECT seq, hash, committed_at FROM commits ORDER BY seq DESC LIMIT 1`,
@@ -383,10 +415,13 @@ switch (command) {
   case "backfill":
     await cmdBackfill();
     break;
+  case "check-builds":
+    await cmdCheckBuilds();
+    break;
   case "status":
     await cmdStatus();
     break;
   default:
-    console.error(`usage: cli.js <discover|eval|import|backfill-list|backfill|status> [options]`);
+    console.error(`usage: cli.js <discover|eval|import|backfill-list|backfill|check-builds|status> [options]`);
     process.exit(2);
 }
