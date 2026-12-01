@@ -3,7 +3,9 @@ import fc from "fast-check";
 import {
   compareVersions,
   compareSortKeys,
+  extendedPrerelease,
   isPrerelease,
+  legacyPrerelease,
   parseGoSemver,
   parseSemver,
   prerelease,
@@ -215,30 +217,30 @@ describe("sortKey", () => {
   });
 });
 
-describe("prerelease (faithful Go port)", () => {
+describe("legacyPrerelease (faithful Go port)", () => {
   test("vectors matching Go behavior", () => {
     // x/mod/semver path: only "v"-prefixed versions, keeps the leading "-".
-    expect(prerelease("v2.1.0-pre")).toBe("-pre");
-    expect(prerelease("v2.1.0-pre+meta")).toBe("-pre");
-    expect(prerelease("v1.2.3")).toBe("");
-    expect(prerelease("v1")).toBe("");
+    expect(legacyPrerelease("v2.1.0-pre")).toBe("-pre");
+    expect(legacyPrerelease("v2.1.0-pre+meta")).toBe("-pre");
+    expect(legacyPrerelease("v1.2.3")).toBe("");
+    expect(legacyPrerelease("v1")).toBe("");
 
     // PEP 440 path.
-    expect(prerelease("3.11.0a2")).toBe("a2");
-    expect(prerelease("3.11.0-a2")).toBe("a2");
-    expect(prerelease("1.0.0rc1")).toBe("rc1");
-    expect(prerelease("1.0-rc.1")).toBe("rc.1"); // pre group includes the trailing separator+number
-    expect(prerelease("1.2.3")).toBe("");
-    expect(prerelease("1.1.1a")).toBe("a"); // openssl-style patch letter (old-service quirk, kept)
-    expect(prerelease("1.1.1w")).toBe(""); // "w" is not a PEP 440 pre tag
-    expect(prerelease("2024-01-05")).toBe(""); // parses as release + post-release
-    expect(prerelease("1.0.0.dev1")).toBe(""); // dev-only releases were not flagged
+    expect(legacyPrerelease("3.11.0a2")).toBe("a2");
+    expect(legacyPrerelease("3.11.0-a2")).toBe("a2");
+    expect(legacyPrerelease("1.0.0rc1")).toBe("rc1");
+    expect(legacyPrerelease("1.0-rc.1")).toBe("rc.1"); // pre group includes the trailing separator+number
+    expect(legacyPrerelease("1.2.3")).toBe("");
+    expect(legacyPrerelease("1.1.1a")).toBe("a"); // openssl-style patch letter (old-service quirk, kept)
+    expect(legacyPrerelease("1.1.1w")).toBe(""); // "w" is not a PEP 440 pre tag
+    expect(legacyPrerelease("2024-01-05")).toBe(""); // parses as release + post-release
+    expect(legacyPrerelease("1.0.0.dev1")).toBe(""); // dev-only releases were not flagged
 
     // Suffix fallback path (non-PEP-440 shapes).
-    expect(prerelease("foo-alpha")).toBe("alpha");
-    expect(prerelease("foo-rc")).toBe("rc");
-    expect(prerelease("unstable-2023-04-01")).toBe("");
-    expect(prerelease("abc")).toBe("");
+    expect(legacyPrerelease("foo-alpha")).toBe("alpha");
+    expect(legacyPrerelease("foo-rc")).toBe("rc");
+    expect(legacyPrerelease("unstable-2023-04-01")).toBe("");
+    expect(legacyPrerelease("abc")).toBe("");
   });
 
   test("isPrerelease", () => {
@@ -279,5 +281,56 @@ describe("parseSemver", () => {
     expect(parseSemver("2024-01-05")).toBeNull();
     expect(parseSemver("1.2.3-01")).toBeNull();
     expect(parseSemver("1.1.1w")).toBeNull();
+  });
+});
+
+describe("prerelease (Go port plus extendedPrerelease)", () => {
+  test("everything the port flags is still flagged, with the port's spelling", () => {
+    for (const v of ["v2.1.0-pre", "3.11.0a2", "1.0.0rc1", "1.0-rc.1", "1.1.1a", "foo-alpha", "1.5.0-RC.1", "1.0a1.dev2"]) {
+      expect(legacyPrerelease(v), v).not.toBe("");
+      expect(prerelease(v), v).toBe(legacyPrerelease(v));
+    }
+  });
+
+  test("strict semver with a dotted tail after a known tag", () => {
+    // nodejs_27: the bug that resolved nodejs@latest to an alpha.
+    expect(legacyPrerelease("27.0.0-alpha.0.2.0")).toBe("");
+    expect(prerelease("27.0.0-alpha.0.2.0")).toBe("alpha.0.2.0");
+    expect(prerelease("27.0.0-alpha.0.1.1")).toBe("alpha.0.1.1");
+    expect(prerelease("2.0.0-beta1.2")).toBe("beta1.2");
+    expect(prerelease("1.0.0-rc.1.x-y")).toBe("rc.1.x-y");
+    expect(prerelease("1.0.0-ALPHA.1.2+build.5")).toBe("ALPHA.1.2");
+    expect(prerelease("1.0.0-preview.3.1")).toBe("preview.3.1");
+  });
+
+  test("PEP 440 dev releases", () => {
+    expect(legacyPrerelease("1.0.0.dev1")).toBe("");
+    expect(prerelease("1.0.0.dev1")).toBe("dev1");
+    expect(prerelease("0.9.dev0")).toBe("dev0");
+    expect(prerelease("2.1-dev")).toBe("dev");
+    expect(prerelease("2.1.DEV3")).toBe("dev3");
+    expect(prerelease("1.0.post1.dev2")).toBe("dev2");
+    expect(prerelease("1.0.0-dev")).toBe("dev");
+    expect(prerelease("1.0.0-dev.1")).toBe("dev.1");
+  });
+
+  test("nixpkgs suffixes that are not prereleases to latest", () => {
+    for (const v of [
+      "0.9.0-unstable-2025-10-03", // snapshot newer than 0.9.0
+      "unstable-2023-04-01",
+      "4.0.0-1", // packaging revision
+      "2.3.1-r2",
+      "3.2.0-nightly",
+      "0.20.1-git",
+      "1.0.0-alphax", // a tag must be followed by digits or a dot
+      "1.0.0-devel",
+      "1.0.0-developer",
+      "1.1.1w",
+      "2024-01-05",
+      "26.13.1",
+    ]) {
+      expect(extendedPrerelease(v), v).toBe("");
+      expect(isPrerelease(v), v).toBe(false);
+    }
   });
 });

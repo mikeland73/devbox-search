@@ -42,6 +42,7 @@ import { createWriteStream } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import { legacyPrerelease } from "@devbox-search/core";
 import { createImportClient, REFRESH_ROW_COUNTS } from "@devbox-search/db";
 import { copyRows, type CopyValue } from "./copy.js";
 import { NAME_VERSION_SQL, PACKAGE_SPELLINGS_SQL } from "./sqliteQueries.js";
@@ -235,12 +236,15 @@ export async function seed(options: SeedOptions): Promise<SeedReport> {
           versionIds.set(versionKey(row.name, row.version), id);
 
           const v = toVersionRow(row.name, row.version);
-          if (v.prerelease !== (row.prerelease === 1)) {
+          // The Go port, not the stored (extended) flag: the port must match
+          // sqlite exactly, while the extension differs from it by design.
+          const legacy = legacyPrerelease(row.version) !== "";
+          if (legacy !== (row.prerelease === 1)) {
             prereleaseDivergences.push({
               package: row.name,
               version: row.version,
               old: row.prerelease === 1,
-              new: v.prerelease,
+              new: legacy,
             });
           }
           yield [
@@ -488,7 +492,8 @@ export async function writeReport(report: SeedReport, path: string): Promise<voi
   }
 
   write(`\n## Prerelease flag divergences (${report.prereleaseDivergences.length})`);
-  write("Expected: 0 — prerelease() is a faithful port of the Go function.\n");
+  write("Expected: 0 — legacyPrerelease() is a faithful port of the Go function.");
+  write("(The stored flag also includes extendedPrerelease(), which is not compared.)\n");
   for (const d of report.prereleaseDivergences) {
     write(`${d.package}@${d.version}: sqlite=${d.old} new=${d.new}`);
   }

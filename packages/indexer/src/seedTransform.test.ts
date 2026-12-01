@@ -173,11 +173,15 @@ describe("toVersionRow", () => {
     }
   });
 
-  test("prerelease flag follows the ported Go function, not the semver parse", () => {
+  test("prerelease flag follows core's prerelease(), not the semver parse", () => {
     // "3.11.0a2" isn't strict semver, but the Go PEP 440 path flags it.
     const v = toVersionRow("python", "3.11.0a2");
     expect(v.prerelease).toBe(true);
     expect(v.semverMajor).toBeNull();
+    // Strict semver, but only the extension flags it (nodejs@latest bug).
+    expect(toVersionRow("nodejs", "27.0.0-alpha.0.2.0").prerelease).toBe(true);
+    // Strict semver with a prerelease, yet a snapshot: not a prerelease.
+    expect(toVersionRow("foo", "0.9.0-unstable-2025-10-03").prerelease).toBe(false);
   });
 
   test("sort keys order versions correctly", () => {

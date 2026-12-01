@@ -205,11 +205,10 @@ export function toVariantRow(row: SqlitePkgRow): VariantRow {
 /**
  * The version row for a (name, version) pair.
  *
- * `prerelease` is recomputed with the ported Go Prerelease() rather than
- * copied from sqlite, so the column keeps its exact old meaning while being
- * reproducible by the importer. Divergences from the sqlite column are
- * reported by the seed (see compareVersionOrder) rather than silently
- * accepted.
+ * `prerelease` is recomputed with core's prerelease() rather than copied from
+ * sqlite, so seed and importer write the same flag. That is the ported Go
+ * check plus the shapes it missed; the seed reports where the port alone
+ * disagrees with the sqlite column (expected: nowhere).
  */
 export function toVersionRow(name: string, version: string): VersionRow {
   const semver = parseSemver(version);

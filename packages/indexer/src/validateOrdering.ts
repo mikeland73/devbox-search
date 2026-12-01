@@ -6,8 +6,8 @@
  * Sanctioned change #4 replaced a non-transitive comparator, so divergences
  * are expected. The plan requires them to be enumerated and eyeballed rather
  * than gated, which is what this produces. It also reports prerelease-flag
- * divergences, where the expectation IS zero (prerelease() is a faithful
- * port).
+ * divergences, where the expectation IS zero (legacyPrerelease() is a
+ * faithful port; the stored flag's extendedPrerelease() is not compared).
  *
  *   node --experimental-strip-types src/validateOrdering.ts <compact.db> [--out report.txt]
  */
@@ -16,7 +16,7 @@ import { createWriteStream } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { isPrerelease } from "@devbox-search/core";
+import { legacyPrerelease } from "@devbox-search/core";
 import { compareVersionOrder, packageKey } from "./seedTransform.js";
 import { NAME_VERSION_SQL } from "./sqliteQueries.js";
 
@@ -79,7 +79,7 @@ export function validateOrdering(
       buffered.push({ version: row.version, versionSort: row.version_sort });
       report.versions++;
 
-      const isPre = isPrerelease(row.version);
+      const isPre = legacyPrerelease(row.version) !== "";
       if (isPre !== (row.prerelease === 1)) {
         report.prereleaseDivergences.push({
           package: row.name,
