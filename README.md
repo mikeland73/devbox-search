@@ -83,13 +83,11 @@ spec or the README is stale, so `pnpm test` keeps the docs honest.
 
 ## Version ordering
 
-The original Go service compared versions with a semver → PEP 440 →
-simple-split cascade that was not transitive. This port replaces it with a
-single clean total order (close to Nix's `builtins.compareVersions`, with
-prerelease tags sorting below their release) that is encoded into a
-byte-comparable `sort_key`, so version order is a plain `ORDER BY sort_key`
-in SQL. See `packages/core/src/version.ts` for the full ordering rules and
-the intentionally-diverged Go test vectors.
+Versions are ordered by a single total order (close to Nix's
+`builtins.compareVersions`, with prerelease tags sorting below their release)
+that is encoded into a byte-comparable `sort_key`, so version order is a plain
+`ORDER BY sort_key` in SQL. See `packages/core/src/version.ts` for the full
+ordering rules and the prerelease rules that `latest` uses.
 
 `latest` is not simply `max(sort_key)`: nixpkgs versions snapshots as dates
 (`2017-03-30`), which compare above any numeric release, and no string rule

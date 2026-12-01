@@ -1,12 +1,9 @@
 /**
  * The grouping queries run against the compact sqlite DB.
  *
- * They live here, as constants, for two reasons: seed.ts and
- * validateOrdering.ts must run the *same* name+version grouping (a drift
- * between them would make the validation report describe a different row set
- * than the one seeded), and — more importantly — the correctness of both
- * queries lives entirely in their collation clauses, which is only testable by
- * executing the SQL text itself (see sqliteQueries.test.ts).
+ * They live here, as constants, because the correctness of both queries lives
+ * entirely in their collation clauses, which is only testable by executing the
+ * SQL text itself (see sqliteQueries.test.ts).
  *
  * ## Collation, and why the two queries differ on purpose
  *
@@ -24,9 +21,7 @@
  *     keeps the seed from emitting two `versions` rows with the same
  *     (package_id, version) — those share a package id (identity is
  *     lower(name)) and would violate `versions_package_version_key` on the
- *     first COPY. The inherited NOCASE `ORDER BY name` also keeps case
- *     variants adjacent, which the seed's streaming per-package buffer
- *     depends on.
+ *     first COPY.
  *
  * So: adding `COLLATE BINARY` to NAME_VERSION_SQL "for consistency" with the
  * query above it turns the seed into a hard COPY failure. The regression test
@@ -42,11 +37,8 @@ export const PACKAGE_SPELLINGS_SQL = `SELECT name, count(*) AS n FROM pkg
    GROUP BY name COLLATE BINARY ORDER BY name COLLATE BINARY`;
 
 /**
- * One row per (case-insensitive name, version), carrying sqlite's dense-int
- * version_sort and prerelease flag for the seed-time ordering diff. `max()`
- * collapses the per-system/per-attr_path rows of a version, and — for
- * case-variant spellings merged by the inherited NOCASE collation — any
- * disagreement between spellings.
+ * One row per (case-insensitive name, version), collapsing the
+ * per-system/per-attr_path rows of a version and, through the inherited NOCASE
+ * collation, its case-variant spellings.
  */
-export const NAME_VERSION_SQL = `SELECT name, version, max(version_sort) AS version_sort, max(prerelease) AS prerelease
-   FROM pkg GROUP BY name, version ORDER BY name, version`;
+export const NAME_VERSION_SQL = `SELECT name, version FROM pkg GROUP BY name, version ORDER BY name, version`;

@@ -1,10 +1,8 @@
 /**
  * Version ordering, prerelease detection, and semver parsing.
  *
- * The comparator here is NOT a port of the old Go cascade
- * (semver -> PEP 440 -> simple split), which was not transitive (sanctioned
- * API change #4 replaces it). Instead it defines a single clean total order
- * close to Nix's builtins.compareVersions:
+ * The comparator defines a single total order close to Nix's
+ * builtins.compareVersions:
  *
  *   - A version splits into components: runs of digits and runs of other
  *     characters. `.`, `-` and `_` are separators and are discarded, and a
@@ -13,9 +11,9 @@
  *   - A leading "v" directly followed by a digit is stripped.
  *   - Components compare by class first:
  *       prerelease tag < end-of-version < other alpha < numeric
- *     Known prerelease tags are exactly the PEP 440 pre-release spellings
- *     that the ported prerelease() function detects (a, b, c, rc, alpha,
- *     beta, pre, preview), compared lexicographically among themselves.
+ *     Known prerelease tags are the PEP 440 pre-release spellings (a, b, c,
+ *     rc, alpha, beta, pre, preview), compared lexicographically among
+ *     themselves.
  *     Placing them below end-of-version gives semver-style behavior:
  *     "1.0.0-rc1" < "1.0.0". Other alpha components sort above
  *     end-of-version like Nix does ("1.0" < "1.0q"), and numbers sort
@@ -26,11 +24,7 @@
  * compareVersions() order, so `latest` becomes max(sort_key) in SQL with no
  * re-sort step in the import pipeline.
  *
- * legacyPrerelease() and parseGoSemver() ARE faithful ports of the Go code
- * (internal/nixpkgs/version.go and golang.org/x/mod/semver). prerelease(),
- * which feeds the stored prerelease boolean, is that port plus two shapes it
- * missed (see extendedPrerelease): everything the old service flagged is
- * still flagged, and a few versions it let through are now prereleases too.
+ * prerelease() decides the stored prerelease flag, which `latest` excludes.
  */
 
 import { Buffer } from "node:buffer";
@@ -70,8 +64,7 @@ function isSeparator(c: string): boolean {
 }
 
 /**
- * Splits a version string into its ordered components. Exported for tests
- * and for the seed-time ordering diff report.
+ * Splits a version string into its ordered components. Exported for tests.
  */
 export function splitVersionComponents(version: string): Component[] {
   let v = version;
@@ -215,66 +208,58 @@ export function compareSortKeys(a: Uint8Array, b: Uint8Array): number {
 }
 
 // ---------------------------------------------------------------------------
-// Prerelease detection (faithful port of Go's nixpkgs.Prerelease)
+// Prerelease detection
 // ---------------------------------------------------------------------------
 
 /**
- * rePythonVersion is the regular expression from PEP 440 which defines the
- * standard Python versioning scheme, as used by the Go service.
- *
- * See https://peps.python.org/pep-0440/#appendix-b-parsing-version-strings-with-regular-expressions
- *
- * Go's `\s` matches only [\t\n\f\r ], which is spelled out here because
- * JavaScript's \s matches more characters.
+ * The PEP 440 version regex, from
+ * https://peps.python.org/pep-0440/#appendix-b-parsing-version-strings-with-regular-expressions
+ * Surrounding whitespace is spelled [\t\n\f\r ] rather than \s, which would
+ * also accept other Unicode spaces.
  */
 const rePythonVersion =
   /^[\t\n\f\r ]*v?(?:(?:(?<epoch>[0-9]+)!)?(?<release>[0-9]+(?:\.[0-9]+)*)(?<pre>[-_.]?(?<pre_l>a|b|c|rc|alpha|beta|pre|preview)[-_.]?(?<pre_n>[0-9]+)?)?(?<post>(?:-(?<post_n1>[0-9]+))|(?:[-_.]?(?<post_l>post|rev|r)[-_.]?(?<post_n2>[0-9]+)?))?(?<dev>[-_.]?(?<dev_l>dev)[-_.]?(?<dev_n>[0-9]+)?)?)(?:\+(?<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?[\t\n\f\r ]*$/;
 
 /**
- * Returns the prerelease portion of a version, or "" if the version does not
- * look like a prerelease.
- *
- * This feeds the `prerelease` boolean column, which `latest` excludes. It is
- * the ported Go check first, so nothing the old service flagged is unflagged,
- * and then extendedPrerelease() for the shapes the port misses. Changing
- * either changes what is stored: existing rows then need the kind of one-off
- * backfill drizzle/0008_prerelease_backfill.sql did for the extension.
+ * Strict SemVer whose first prerelease identifier is a known tag, optionally
+ * followed by digits, with any tail after it: "27.0.0-alpha.0.2.0",
+ * "1.5.0-RC.1", "2.0.0-beta1.2", "1.0.0-dev.1". The tag is matched
+ * case-insensitively; the rest is ordinary SemVer 2.0.0 syntax.
  */
-export function prerelease(v: string): string {
-  const legacy = legacyPrerelease(v);
-  if (legacy !== "") return legacy;
-  return extendedPrerelease(v);
-}
+const reSemverTaggedPrerelease =
+  /^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-((?:a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]*(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/i;
 
 /**
- * Faithful port of Go's nixpkgs.Prerelease including its quirks: the
- * golang.org/x/mod/semver path only applies to "v"-prefixed versions and
- * returns the prerelease with its leading "-" (e.g. "-rc1"), and the PEP 440
- * path only looks at the pre-release segment, not the dev segment.
+ * Returns the prerelease portion of a version, or "" if the version is a
+ * release. A version is a prerelease when any of these holds:
  *
- * Kept separate from prerelease() so the seed can still report where the
- * port disagrees with the old service's sqlite column (expected: nowhere).
+ *   1. It is "v"-prefixed lax SemVer (parseLaxSemver) with a prerelease.
+ *   2. It parses as PEP 440 with a pre-release segment ("3.11.0a2",
+ *      "1.0-rc.1") or a dev segment ("1.0.0.dev1", "2.1-dev").
+ *   3. It is strict SemVer whose prerelease starts with a known tag
+ *      (reSemverTaggedPrerelease).
+ *   4. It ends in alpha, beta, pre, preview or rc ("foo-alpha").
+ *
+ * Other SemVer prereleases are deliberately releases here: nixpkgs uses
+ * "1.2.3-unstable-DATE" for snapshots and "1.2.3-1" for packaging revisions.
+ *
+ * The stored flag is written once per version (the importer inserts with ON
+ * CONFLICT DO NOTHING), so a change to these rules needs a data migration
+ * that re-flags existing rows, like drizzle/0008_prerelease_backfill.sql.
  */
-export function legacyPrerelease(v: string): string {
-  // Try semver first because it's the most accurate.
-  const goSemver = parseGoSemver(v);
-  if (goSemver !== null) {
-    return goSemver.prerelease === "" ? "" : "-" + goSemver.prerelease;
-  }
+export function prerelease(v: string): string {
+  const lax = parseLaxSemver(v);
+  if (lax !== null) return lax.prerelease;
 
-  // Attempt to parse a prerelease from a Python-ish version.
-  const matches = rePythonVersion.exec(v.toLowerCase());
-  const pre = matches?.groups?.["pre"];
-  if (pre !== undefined && pre !== "") {
-    return pre.replace(/^[-_.]+/, "");
-  }
+  const pep440 = rePythonVersion.exec(v.toLowerCase())?.groups;
+  const pep440Pre = pep440?.["pre"] || pep440?.["dev"];
+  if (pep440Pre !== undefined && pep440Pre !== "") return pep440Pre.replace(/^[-_.]+/, "");
 
-  // Finally, a dumb check to see if the version ends with common
-  // prerelease strings.
+  const tagged = reSemverTaggedPrerelease.exec(v);
+  if (tagged !== null) return tagged[1]!;
+
   for (const s of ["alpha", "beta", "pre", "preview", "rc"]) {
-    if (v.endsWith(s)) {
-      return s;
-    }
+    if (v.endsWith(s)) return s;
   }
   return "";
 }
@@ -285,67 +270,10 @@ export function isPrerelease(v: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Prerelease shapes the Go port misses
-// ---------------------------------------------------------------------------
-
-/**
- * A PEP 440 version with a dev segment and no pre segment ("1.0.0.dev1",
- * "2.1-dev", "0.9.dev0"), matched against the lowercased version. The Go
- * port's regex parses these but only reports the pre segment, so dev-only
- * releases were stored as releases. This is rePythonVersion with `pre`
- * removed and `dev` made mandatory (and the surrounding whitespace dropped,
- * which no nixpkgs version has); group 1 is the dev segment.
- *
- * Plain regex syntax only (no named groups, no \d, no \s): the same source
- * is a Postgres regex in drizzle/0008_prerelease_backfill.sql, which the db
- * package's test checks against this constant.
- */
-export const PEP440_DEV_ONLY_RE_SOURCE =
-  "^v?(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?([-_.]?dev[-_.]?[0-9]*)(?:\\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$";
-
-/**
- * A strict SemVer 2.0.0 version whose first prerelease identifier is a
- * known prerelease tag with optional trailing digits: "27.0.0-alpha.0.2.0",
- * "1.5.0-RC.1", "2.0.0-beta1.2". The tags are rePythonVersion's pre_l set
- * plus dev, matched case-insensitively (as the PEP 440 path lowercases) on
- * an otherwise case-sensitive semver. The Go port's PEP 440 regex fails on
- * the dotted tail after the tag, and its semver path needs a leading "v".
- * Group 1 is the whole prerelease.
- *
- * Deliberately not every semver prerelease: nixpkgs' "1.2.3-unstable-DATE"
- * snapshots and "1.2.3-1" packaging revisions are not prereleases to
- * `latest`. Same sharing rule with the SQL migration as above.
- */
-export const SEMVER_TAGGED_PRERELEASE_RE_SOURCE =
-  "^v?(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)-" +
-  "((?:[aA]|[bB]|[cC]|[rR][cC]|[aA][lL][pP][hH][aA]|[bB][eE][tT][aA]|[pP][rR][eE](?:[vV][iI][eE][wW])?|[dD][eE][vV])[0-9]*" +
-  "(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)" +
-  "(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$";
-
-const rePep440DevOnly = new RegExp(PEP440_DEV_ONLY_RE_SOURCE);
-const reSemverTaggedPrerelease = new RegExp(SEMVER_TAGGED_PRERELEASE_RE_SOURCE);
-
-/**
- * The prereleases legacyPrerelease() misses: dev-only PEP 440 versions and
- * strict-semver versions with a dotted tail after a known prerelease tag.
- * Returns the dev segment or the semver prerelease, or "".
- *
- * Only meaningful as an addition to the port: a version the port already
- * flags can match here too, and prerelease() asks the port first.
- */
-export function extendedPrerelease(v: string): string {
-  const dev = rePep440DevOnly.exec(v.toLowerCase());
-  if (dev !== null) return dev[1]!.replace(/^[-_.]+/, "");
-  const semver = reSemverTaggedPrerelease.exec(v);
-  if (semver !== null) return semver[1]!;
-  return "";
-}
-
-// ---------------------------------------------------------------------------
 // Semver parsing
 // ---------------------------------------------------------------------------
 
-export interface GoSemver {
+export interface LaxSemver {
   major: number;
   minor: number;
   patch: number;
@@ -356,12 +284,12 @@ export interface GoSemver {
 }
 
 /**
- * Parses a version using golang.org/x/mod/semver's lax rules: a mandatory
- * leading "v", optional minor/patch ("v1" == "v1.0.0"), and strict
- * prerelease/build identifier syntax. Returns null when invalid. Used only to
- * reproduce Go's Prerelease behavior.
+ * Parses a "v"-prefixed version with lax rules: the leading "v" is
+ * mandatory, minor and patch are optional ("v1" == "v1.0.0"), and
+ * prerelease/build identifiers follow SemVer syntax. Returns null when
+ * invalid. Used by prerelease().
  */
-export function parseGoSemver(v: string): GoSemver | null {
+export function parseLaxSemver(v: string): LaxSemver | null {
   if (!v.startsWith("v")) return null;
   let rest = v.slice(1);
 

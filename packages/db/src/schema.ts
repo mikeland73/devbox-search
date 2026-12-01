@@ -132,9 +132,9 @@ export const packages = pgTable(
  *
  * `sortKey` is the byte-comparable key from @devbox-search/core; ordering by
  * it reproduces compareVersions() exactly. `prerelease` is core's
- * prerelease() (the ported Go check plus the shapes it missed) and drives the
- * `latest` prerelease fallback. Rows keep the flag they were first inserted
- * with, so a change to prerelease() ships with a backfill migration.
+ * isPrerelease() and drives the `latest` prerelease fallback. Rows keep the
+ * flag they were first inserted with, so a change to prerelease() ships with
+ * a backfill migration.
  *
  * semverMajor/Minor/Patch/Pre are NULL for versions that aren't strict semver
  * (e.g. "2024-01-05", "1.1.1w"); they exist to support npm-style range

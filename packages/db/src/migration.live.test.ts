@@ -13,13 +13,7 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  isPrerelease,
-  legacyPrerelease,
-  PEP440_DEV_ONLY_RE_SOURCE,
-  SEMVER_TAGGED_PRERELEASE_RE_SOURCE,
-  sortKey,
-} from "@devbox-search/core";
+import { isPrerelease, sortKey } from "@devbox-search/core";
 import { MIGRATIONS_FOLDER, migrationStatements } from "./migrate.js";
 
 let db: PGlite;
@@ -262,58 +256,55 @@ describe("schema behavior", () => {
 
 /**
  * drizzle/0008_prerelease_backfill.sql is a one-off UPDATE that re-flags
- * stored versions under the extended prerelease(). It ran (on an empty table)
- * in beforeAll; here it is re-run over real rows, flagged the way the old
- * detector stored them, and must land exactly where isPrerelease() does.
+ * stored versions under the current prerelease rules. It ran (on an empty
+ * table) in beforeAll; here it is re-run over rows stored with the flags they
+ * had before it, and must land exactly where isPrerelease() does.
  */
 describe("0008_prerelease_backfill", () => {
   const backfillSql = readFileSync(join(MIGRATIONS_FOLDER, "0008_prerelease_backfill.sql"), "utf8");
 
-  test("its patterns are the core regex sources, verbatim", () => {
-    const patterns = [...backfillSql.matchAll(/~ '([^']*)'/g)].map((m) => m[1]);
-    expect(patterns).toEqual([SEMVER_TAGGED_PRERELEASE_RE_SOURCE, PEP440_DEV_ONLY_RE_SOURCE]);
-  });
-
   test("flags exactly what isPrerelease() flags, and unflags nothing", async () => {
-    const vectors = [
-      // Newly flagged.
-      "27.0.0-alpha.0.2.0",
-      "27.0.0-alpha.0.1.1",
-      "2.0.0-beta1.2",
-      "1.0.0-ALPHA.1.2+build.5",
-      "1.0.0-preview.3.1",
-      "1.0.0.dev1",
-      "0.9.dev0",
-      "2.1-dev",
-      "2.1.DEV3",
-      "1.0.post1.dev2",
-      "1.0.0-dev.1",
-      // Already flagged by the Go port (stored true, must stay true).
-      "3.11.0a2",
-      "1.0.0-rc.1",
-      "v2.1.0-pre",
-      "foo-alpha",
-      "1.1.1a",
-      // Releases, before and after.
-      "26.13.1",
-      "0.9.0-unstable-2025-10-03",
-      "4.0.0-1",
-      "2.3.1-r2",
-      "3.2.0-nightly",
-      "1.0.0-alphax",
-      "1.0.0-devel",
-      "1.1.1w",
-      "2024-01-05",
-      "unstable-2023-04-01",
+    // [version, flag stored before the backfill]
+    const vectors: Array<[string, boolean]> = [
+      // Stored as releases; prereleases now.
+      ["27.0.0-alpha.0.2.0", false],
+      ["27.0.0-alpha.0.1.1", false],
+      ["2.0.0-beta1.2", false],
+      ["1.0.0-ALPHA.1.2+build.5", false],
+      ["1.0.0-preview.3.1", false],
+      ["1.0.0.dev1", false],
+      ["0.9.dev0", false],
+      ["2.1-dev", false],
+      ["2.1.DEV3", false],
+      ["1.0.post1.dev2", false],
+      ["1.0.0-dev.1", false],
+      [" 1.0.dev1\t", false],
+      // Already prereleases; must stay flagged.
+      ["3.11.0a2", true],
+      ["1.0.0-rc.1", true],
+      ["v2.1.0-pre", true],
+      ["foo-alpha", true],
+      ["1.1.1a", true],
+      // Releases before and after.
+      ["26.13.1", false],
+      ["0.9.0-unstable-2025-10-03", false],
+      ["4.0.0-1", false],
+      ["2.3.1-r2", false],
+      ["3.2.0-nightly", false],
+      ["1.0.0-alphax", false],
+      ["1.0.0-devel", false],
+      ["1.1.1w", false],
+      ["2024-01-05", false],
+      ["unstable-2023-04-01", false],
     ];
     await db.exec(`INSERT INTO packages (name) VALUES ('prerelease-backfill')`);
     const pkgId = (await rows<{ id: number }>(`SELECT id FROM packages WHERE name = 'prerelease-backfill'`))[0]!.id;
-    for (const v of vectors) {
+    for (const [v, before] of vectors) {
       await db.query(`INSERT INTO versions (package_id, version, sort_key, prerelease) VALUES ($1, $2, $3, $4)`, [
         pkgId,
         v,
         Buffer.from(sortKey(v)),
-        legacyPrerelease(v) !== "",
+        before,
       ]);
     }
 
@@ -324,11 +315,11 @@ describe("0008_prerelease_backfill", () => {
       [pkgId],
     );
     const got = Object.fromEntries(after.map((r) => [r.version, r.prerelease]));
-    const want = Object.fromEntries(vectors.map((v) => [v, isPrerelease(v)]));
+    const want = Object.fromEntries(vectors.map(([v]) => [v, isPrerelease(v)]));
     expect(got).toEqual(want);
-    // The vectors cover all three outcomes, so the comparison above means something.
-    expect(vectors.filter((v) => legacyPrerelease(v) === "" && isPrerelease(v)).length).toBeGreaterThan(5);
-    expect(vectors.filter((v) => legacyPrerelease(v) !== "").length).toBeGreaterThan(3);
-    expect(vectors.filter((v) => !isPrerelease(v)).length).toBeGreaterThan(5);
+    // The vectors cover all three outcomes, so the comparison means something.
+    expect(vectors.filter(([v, before]) => !before && isPrerelease(v)).length).toBeGreaterThan(5);
+    expect(vectors.filter(([, before]) => before).length).toBeGreaterThan(3);
+    expect(vectors.filter(([v]) => !isPrerelease(v)).length).toBeGreaterThan(5);
   });
 });

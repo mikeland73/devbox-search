@@ -6,14 +6,10 @@ export {
   compareSortKeys,
   splitVersionComponents,
   prerelease,
-  legacyPrerelease,
-  extendedPrerelease,
   isPrerelease,
-  PEP440_DEV_ONLY_RE_SOURCE,
-  SEMVER_TAGGED_PRERELEASE_RE_SOURCE,
-  parseGoSemver,
+  parseLaxSemver,
   parseSemver,
-  type GoSemver,
+  type LaxSemver,
   type Semver,
 } from "./version.js";
 export {
