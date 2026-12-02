@@ -210,7 +210,7 @@ describe("package page", () => {
     expect(page).not.toContain('class="warn"');
   });
 
-  test("warns when the answer itself failed to build because nothing else matched", () => {
+  test("warns when the answer itself failed to build, without claiming every match failed", () => {
     const failed = release({
       platforms: [platform("aarch64-darwin", { build_failed: true }), platform("x86_64-linux", { build_failed: true })],
       build_failed: true,
@@ -224,7 +224,12 @@ describe("package page", () => {
     });
     expect(page).toContain('class="warn"');
     expect(page).toContain("on every system it exists on");
-    expect(page).toContain("every version matching <code>python@3.11.16</code> failed to build");
+    expect(page).toContain(
+      "no other version matching <code>python@3.11.16</code> ranks above it: any other match also failed to build or is marked broken",
+    );
+    // latestOrder ranks "not broken" above "no build failure", so a failed
+    // answer doesn't mean every match failed; the page must not say it does.
+    expect(page).not.toContain("every version matching");
   });
 
   test("says a commit varies when the systems last changed at different ones", () => {
