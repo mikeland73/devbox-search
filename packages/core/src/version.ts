@@ -238,7 +238,10 @@ const reTaggedPrerelease =
  * release. A version is a prerelease when any of these holds:
  *
  *   1. It parses as PEP 440 with a pre-release segment ("3.11.0a2",
- *      "1.0-rc.1") or a dev segment ("1.0.0.dev1", "2.1-dev").
+ *      "1.0-rc.1", "2.0beta") or a dev segment ("1.0.0.dev1", "2.1-dev").
+ *      A bare single letter is not a pre-release segment: "1.1.1a",
+ *      "0.9.3a" and "2609b" are patch releases in nixpkgs, as in openssl's
+ *      scheme. With a number ("1.0.0b1") it is.
  *   2. It is SemVer-shaped with a prerelease that starts with a word tag
  *      (reTaggedPrerelease).
  *   3. It ends in alpha, beta, pre, preview or rc ("foo-alpha").
@@ -249,14 +252,17 @@ const reTaggedPrerelease =
  *
  * The stored flag is written once per version (the importer inserts with ON
  * CONFLICT DO NOTHING), so a change to these rules needs a data migration
- * that recomputes existing rows, like drizzle/0008_prerelease_backfill.sql.
- * That migration encodes these rules as SQL; migration.live.test.ts keeps the
- * two in step.
+ * that recomputes existing rows, like drizzle/0009_prerelease_bare_letters.sql.
+ * The newest such migration encodes these rules as SQL, and
+ * migration.live.test.ts keeps the two in step.
  */
 export function prerelease(v: string): string {
   const pep440 = rePythonVersion.exec(v.toLowerCase())?.groups;
-  const pep440Pre = pep440?.["pre"] || pep440?.["dev"];
-  if (pep440Pre !== undefined && pep440Pre !== "") return pep440Pre.replace(/^[-_.]+/, "");
+  if (pep440 !== undefined) {
+    const bareLetter = pep440["pre_l"]?.length === 1 && pep440["pre_n"] === undefined;
+    const pre = (bareLetter ? undefined : pep440["pre"]) || pep440["dev"];
+    if (pre !== undefined && pre !== "") return pre.replace(/^[-_.]+/, "");
+  }
 
   const tagged = reTaggedPrerelease.exec(v);
   if (tagged !== null) return tagged[1]!;

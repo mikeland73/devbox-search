@@ -1,5 +1,5 @@
 {
-  "id": "b6ab2fc2-8502-4bae-8a33-261cede980d6",
+  "id": "0e762dfb-3548-468e-9ee4-95be455af51d",
   "prevId": "d134416b-4b76-44c6-9b08-a5b8d2301641",
   "version": "7",
   "dialect": "postgresql",
@@ -39,15 +39,15 @@
         "commit_systems_commit_seq_commits_seq_fk": {
           "name": "commit_systems_commit_seq_commits_seq_fk",
           "tableFrom": "commit_systems",
-          "tableTo": "commits",
           "columnsFrom": [
             "commit_seq"
           ],
+          "tableTo": "commits",
           "columnsTo": [
             "seq"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -106,9 +106,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "commits_committed_at_idx": {
           "name": "commits_committed_at_idx",
@@ -121,9 +121,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -143,15 +143,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "meta_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "2147483647",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "hash": {
@@ -202,10 +202,10 @@
       "uniqueConstraints": {
         "meta_hash_unique": {
           "name": "meta_hash_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "hash"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -222,15 +222,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "packages_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "2147483647",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "name": {
@@ -252,24 +252,24 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "packages_name_lower_idx": {
           "name": "packages_name_lower_idx",
           "columns": [
             {
               "expression": "lower(\"name\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -321,15 +321,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "search_terms_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "2147483647",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "package_id": {
@@ -375,101 +375,101 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "search_terms_name_trgm_idx": {
           "name": "search_terms_name_trgm_idx",
           "columns": [
             {
               "expression": "\"name\" gin_trgm_ops",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "search_terms_attr_path_trgm_idx": {
           "name": "search_terms_attr_path_trgm_idx",
           "columns": [
             {
               "expression": "\"attr_path\" gin_trgm_ops",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "search_terms_name_lower_idx": {
           "name": "search_terms_name_lower_idx",
           "columns": [
             {
               "expression": "lower(\"name\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "search_terms_attr_path_lower_idx": {
           "name": "search_terms_attr_path_lower_idx",
           "columns": [
             {
               "expression": "lower(\"attr_path\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "search_terms_top_level_name_knn_idx": {
           "name": "search_terms_top_level_name_knn_idx",
           "columns": [
             {
               "expression": "lower(\"name\") gist_trgm_ops",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "(\"search_terms\".\"name\" = \"search_terms\".\"attr_path\") IS TRUE AND \"search_terms\".\"top_level_attr\" IS NOT NULL",
-          "concurrently": false,
+          "with": {},
           "method": "gist",
-          "with": {}
+          "where": "(\"search_terms\".\"name\" = \"search_terms\".\"attr_path\") IS TRUE AND \"search_terms\".\"top_level_attr\" IS NOT NULL",
+          "concurrently": false
         },
         "search_terms_nested_name_knn_idx": {
           "name": "search_terms_nested_name_knn_idx",
           "columns": [
             {
               "expression": "lower(\"name\") gist_trgm_ops",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "(\"search_terms\".\"name\" = \"search_terms\".\"attr_path\") IS TRUE AND \"search_terms\".\"top_level_attr\" IS NULL",
-          "concurrently": false,
+          "with": {},
           "method": "gist",
-          "with": {}
+          "where": "(\"search_terms\".\"name\" = \"search_terms\".\"attr_path\") IS TRUE AND \"search_terms\".\"top_level_attr\" IS NULL",
+          "concurrently": false
         },
         "search_terms_alias_idx": {
           "name": "search_terms_alias_idx",
@@ -482,25 +482,25 @@
             }
           ],
           "isUnique": false,
-          "where": "(\"search_terms\".\"name\" = \"search_terms\".\"attr_path\") IS FALSE",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "(\"search_terms\".\"name\" = \"search_terms\".\"attr_path\") IS FALSE",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "search_terms_package_id_packages_id_fk": {
           "name": "search_terms_package_id_packages_id_fk",
           "tableFrom": "search_terms",
-          "tableTo": "packages",
           "columnsFrom": [
             "package_id"
           ],
+          "tableTo": "packages",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -557,10 +557,10 @@
             }
           ],
           "isUnique": false,
-          "where": "\"variant_ranges\".\"last_seq\" IS NULL",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"variant_ranges\".\"last_seq\" IS NULL",
+          "concurrently": false
         },
         "variant_ranges_span_idx": {
           "name": "variant_ranges_span_idx",
@@ -579,50 +579,50 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "variant_ranges_variant_id_variants_id_fk": {
           "name": "variant_ranges_variant_id_variants_id_fk",
           "tableFrom": "variant_ranges",
-          "tableTo": "variants",
           "columnsFrom": [
             "variant_id"
           ],
+          "tableTo": "variants",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "variant_ranges_first_seq_commits_seq_fk": {
           "name": "variant_ranges_first_seq_commits_seq_fk",
           "tableFrom": "variant_ranges",
-          "tableTo": "commits",
           "columnsFrom": [
             "first_seq"
           ],
+          "tableTo": "commits",
           "columnsTo": [
             "seq"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "variant_ranges_last_seq_commits_seq_fk": {
           "name": "variant_ranges_last_seq_commits_seq_fk",
           "tableFrom": "variant_ranges",
-          "tableTo": "commits",
           "columnsFrom": [
             "last_seq"
           ],
+          "tableTo": "commits",
           "columnsTo": [
             "seq"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -649,15 +649,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "variants_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "2147483647",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "version_id": {
@@ -750,18 +750,6 @@
           "type": "char(64)",
           "primaryKey": false,
           "notNull": true
-        },
-        "build_failed_at": {
-          "name": "build_failed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "build_checked_at": {
-          "name": "build_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -788,9 +776,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "variants_attr_path_idx": {
           "name": "variants_attr_path_idx",
@@ -803,88 +791,50 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
-        },
-        "variants_build_unchecked_idx": {
-          "name": "variants_build_unchecked_idx",
-          "columns": [
-            {
-              "expression": "commit_seq",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"variants\".\"build_checked_at\" IS NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "variants_build_failed_idx": {
-          "name": "variants_build_failed_idx",
-          "columns": [
-            {
-              "expression": "build_failed_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"variants\".\"build_failed_at\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "variants_version_id_versions_id_fk": {
           "name": "variants_version_id_versions_id_fk",
           "tableFrom": "variants",
-          "tableTo": "versions",
           "columnsFrom": [
             "version_id"
           ],
+          "tableTo": "versions",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "variants_meta_id_meta_id_fk": {
           "name": "variants_meta_id_meta_id_fk",
           "tableFrom": "variants",
-          "tableTo": "meta",
           "columnsFrom": [
             "meta_id"
           ],
+          "tableTo": "meta",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "variants_commit_seq_commits_seq_fk": {
           "name": "variants_commit_seq_commits_seq_fk",
           "tableFrom": "variants",
-          "tableTo": "commits",
           "columnsFrom": [
             "commit_seq"
           ],
+          "tableTo": "commits",
           "columnsTo": [
             "seq"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -908,15 +858,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "versions_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "2147483647",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "package_id": {
@@ -987,9 +937,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "versions_latest_idx": {
           "name": "versions_latest_idx",
@@ -1014,9 +964,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "versions_semver_idx": {
           "name": "versions_semver_idx",
@@ -1047,24 +997,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "versions_package_id_packages_id_fk": {
           "name": "versions_package_id_packages_id_fk",
           "tableFrom": "versions",
-          "tableTo": "packages",
           "columnsFrom": [
             "package_id"
           ],
+          "tableTo": "packages",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1076,10 +1026,10 @@
   },
   "enums": {},
   "schemas": {},
+  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
-  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},
