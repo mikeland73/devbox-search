@@ -12,10 +12,12 @@
  *                   [--dry-run] [--allow-failed-evals]
  *                                 write history from hidden-only evals (backfill.ts);
  *                                 refuses if any commit/system in the window lacks one
- *   cli.js check-builds [--window-days 7] [--max-minutes 20]
+ *   cli.js check-builds [--window-days 7] [--max-minutes 20] [--backfill]
  *                                 mark variants Hydra failed to build (buildCheck.ts),
- *                                 for commits imported in the window; never fails
- *                                 over Hydra or cache trouble, which only warns
+ *                                 for commits imported in the window, or with
+ *                                 --backfill every older one, newest first; never
+ *                                 fails over Hydra or cache trouble, which only warns.
+ *                                 BUILD_CHECK_SPEED (default 1) scales the request rate
  *   cli.js status                 a markdown summary of the index
  */
 
@@ -35,7 +37,7 @@ import {
   type ExpectedCommit,
 } from "./backfill.js";
 import { copyRows } from "./copy.js";
-import { createChecker, runBuildCheck, summarize, type BuildCheckDb } from "./buildCheck.js";
+import { createChecker, paceFromEnv, runBuildCheck, summarize, type BuildCheckDb } from "./buildCheck.js";
 import { readEvalArchive } from "./readEval.js";
 
 function arg(name: string): string | undefined {
@@ -340,7 +342,19 @@ async function cmdCheckBuilds(): Promise<void> {
     console.error("--window-days and --max-minutes must be positive numbers");
     process.exit(2);
   }
-  const checker = createChecker();
+  const backfill = process.argv.includes("--backfill");
+  let pace;
+  try {
+    pace = paceFromEnv();
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+  console.log(
+    `check-builds: ${backfill ? "backfill" : `last ${windowDays} days`}, up to ${maxMinutes} min, ` +
+      `${pace.hydraIntervalMs} ms between Hydra requests, ${pace.cacheIntervalMs} ms between cache requests`,
+  );
+  const checker = createChecker(pace);
   const { pool } = createImportClient();
   // One connection: each batch's write is a BEGIN/lock/UPDATE/COMMIT on it.
   const client = await pool.connect();
@@ -348,7 +362,11 @@ async function cmdCheckBuilds(): Promise<void> {
     const db: BuildCheckDb = {
       query: async <R>(sql: string, params?: unknown[]) => ({ rows: (await client.query(sql, params)).rows as R[] }),
     };
-    const stats = await runBuildCheck(db, checker, { windowDays, deadline: Date.now() + maxMinutes * 60_000 });
+    const stats = await runBuildCheck(db, checker, {
+      scope: backfill ? "backfill" : "recent",
+      windowDays,
+      deadline: Date.now() + maxMinutes * 60_000,
+    });
     const summary = summarize(stats, [checker.cache, checker.hydra]);
     console.log(summary);
     const file = process.env["GITHUB_STEP_SUMMARY"];

@@ -6,6 +6,7 @@ import {
   ReleaseStorePaths,
   hydraVerdict,
   nameMayMatch,
+  paceFromEnv,
   xzDecompress,
   type ServiceDeps,
 } from "./buildCheck.js";
@@ -194,15 +195,19 @@ describe("hydraVerdict", () => {
 });
 
 describe("BuildChecker", () => {
-  const row = (overrides: Partial<{ importedAt: Date; outPath: string; buildFailedAt: Date | null }> = {}) => ({
+  const row = (
+    overrides: Partial<{ importedAt: Date; committedAt: Date; outPath: string; buildFailedAt: Date | null }> = {},
+  ) => ({
     id: 1,
     storeHash: HASH,
     outPath: overrides.outPath ?? OUT,
     attrPath: "hadolint",
     system: "x86_64-linux",
     commitHash: "332be32d7d0c" + "0".repeat(28),
+    committedAt: overrides.committedAt ?? overrides.importedAt ?? new Date(0),
     importedAt: overrides.importedAt ?? new Date(0),
     buildFailedAt: overrides.buildFailedAt ?? null,
+    checkedAtText: null,
   });
 
   function checker(route: Route, listed: string[] | null = null) {
@@ -261,6 +266,19 @@ describe("BuildChecker", () => {
     expect(await c.check(row({ importedAt: new Date(h.now() - 10 * 86_400_000) }))).toBe("not-built");
   });
 
+  test("a missing path older than Hydra's build list reaches is recorded without asking Hydra", async () => {
+    const { c, h } = checker(cacheThen(404, hydraRoute([failedBuild], { 354498752: detail(2, OUT) })));
+    const old = new Date(h.now() - 120 * 86_400_000);
+    expect(await c.check(row({ importedAt: old, committedAt: old }))).toBe("not-asked");
+    expect(h.calls.some((u) => u.includes("hydra"))).toBe(false);
+  });
+
+  test("a marked row past the lookback keeps its mark rather than being recorded not-asked", async () => {
+    const { c } = checker(cacheThen(404));
+    const old = new Date(-120 * 86_400_000);
+    expect(await c.check(row({ importedAt: old, committedAt: old, buildFailedAt: old }))).toBe("failed");
+  });
+
   test("a variant with no output path is never judged", async () => {
     const { c, h } = checker(cacheThen(404));
     expect(await c.check(row({ outPath: "" }))).toBe("inconclusive");
@@ -310,5 +328,17 @@ describe("ReleaseStorePaths", () => {
     const data = Buffer.from(`${OUT}\n`);
     const compressed = execFileSync("xz", ["-zc"], { input: data });
     expect((await xzDecompress(compressed)).toString()).toBe(data.toString());
+  });
+});
+
+describe("paceFromEnv", () => {
+  test("defaults, scales, and refuses nonsense", () => {
+    expect(paceFromEnv({})).toEqual({ cacheIntervalMs: 20, hydraIntervalMs: 1000 });
+    expect(paceFromEnv({ BUILD_CHECK_SPEED: "" })).toEqual({ cacheIntervalMs: 20, hydraIntervalMs: 1000 });
+    expect(paceFromEnv({ BUILD_CHECK_SPEED: "0.25" })).toEqual({ cacheIntervalMs: 80, hydraIntervalMs: 4000 });
+    expect(paceFromEnv({ BUILD_CHECK_SPEED: "2" })).toEqual({ cacheIntervalMs: 10, hydraIntervalMs: 500 });
+    for (const bad of ["0", "-1", "fast", "11"]) {
+      expect(() => paceFromEnv({ BUILD_CHECK_SPEED: bad })).toThrow(/BUILD_CHECK_SPEED/);
+    }
   });
 });

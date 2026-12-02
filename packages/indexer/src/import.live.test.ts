@@ -952,13 +952,19 @@ describe("build status (check-builds)", () => {
     const deps = { fetch: fetchImpl, sleep: async () => {}, now: () => Date.now(), warn: () => {} };
     const cache = new HttpService({ name: "cache", minIntervalMs: 0, maxAttempts: 1, breakAfter: 100 }, deps);
     const hydra = new HttpService({ name: "hydra", minIntervalMs: 0, maxAttempts: 1 }, deps);
-    return new BuildChecker(cache, hydra, null);
+    // Fixture commits are dated January 2026: no lookback limit here.
+    return new BuildChecker(cache, hydra, null, Date.now, Infinity);
   }
 
   const pgliteDb: BuildCheckDb = { query: async <R>(sql: string, params?: unknown[]) => db.query<R>(sql, params) };
 
-  const run = (c: BuildChecker, dbImpl: BuildCheckDb = pgliteDb, sleep = async (_ms: number) => {}) =>
-    runBuildCheck(dbImpl, c, { windowDays: 7, deadline: Date.now() + 60_000, sleep, lockRetryMs: 1 }, () => {});
+  const run = (
+    c: BuildChecker,
+    dbImpl: BuildCheckDb = pgliteDb,
+    sleep = async (_ms: number) => {},
+    scope: "recent" | "backfill" = "recent",
+  ) =>
+    runBuildCheck(dbImpl, c, { scope, windowDays: 7, deadline: Date.now() + 60_000, sleep, lockRetryMs: 1 }, () => {});
 
   const status = () =>
     rows<{ attr_path: string; failed: boolean; checked: boolean }>(
@@ -1038,8 +1044,37 @@ describe("build status (check-builds)", () => {
   test("a verdict for a store path an import has since replaced is not written", async () => {
     await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
     const [variant] = await rows<{ id: number }>(`SELECT id FROM variants`);
-    await db.query(WRITE_VERDICTS, [[variant!.id], ["n".repeat(32)], [true]]);
+    await db.query(WRITE_VERDICTS, [[variant!.id], ["n".repeat(32)], [true], [null]]);
     expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: false }]);
+  });
+
+  test("a verdict read before another run wrote is not written over the newer one", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    const [variant] = await rows<{ id: number }>(`SELECT id FROM variants`);
+    // Another run cleared the row after this one read it (checked_at null).
+    await db.query(WRITE_VERDICTS, [[variant!.id], [HADOLINT], [false], [null]]);
+    // This run's stale "failed", read when the row was unchecked, is dropped.
+    await db.query(WRITE_VERDICTS, [[variant!.id], [HADOLINT], [true], [null]]);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: true }]);
+  });
+
+  test("a verdict another run superseded is not counted as written", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    // Another run writes "not failed" after this run read the row.
+    const racing: BuildCheckDb = {
+      query: async <R>(sql: string, params?: unknown[]) => {
+        if (sql === WRITE_VERDICTS) {
+          await db.exec(`UPDATE variants SET build_checked_at = now() - interval '1 minute'`);
+        }
+        return db.query<R>(sql, params);
+      },
+    };
+    const stats = await run(checker({ cached: [], failed: [outOf(HADOLINT, "hadolint-2.15.1")] }), racing);
+    expect(stats.outcomes.failed).toBe(1);
+    expect(stats.marked).toBe(0);
+    expect(stats.written).toBe(0);
+    expect(stats.superseded).toBe(1);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: true }]);
   });
 
   test("waits for an import holding the index lock, then writes", async () => {
@@ -1055,6 +1090,64 @@ describe("build status (check-builds)", () => {
     });
     expect(sleeps).toHaveLength(2);
     expect(await status()).toEqual([{ attr_path: "hello", failed: false, checked: true }]);
+  });
+
+  test("the backfill walks commits imported over 3 days ago, newest first, and leaves younger ones", async () => {
+    await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO } });
+    await importDay(2, { hello: { version: "2.12.2", storeHash: "2".repeat(32) } });
+    await importDay(3, { hello: { version: "2.12.3", storeHash: "3".repeat(32) } });
+    await db.exec(`UPDATE commits SET imported_at = now() - make_interval(days => 40 - seq)`);
+    await db.exec(`UPDATE commits SET imported_at = now() WHERE seq = 3`);
+
+    const seen: string[] = [];
+    const c = checker({ cached: [HELLO, "2".repeat(32), "3".repeat(32)], failed: [] });
+    const check = c.check.bind(c);
+    c.check = async (row) => {
+      seen.push(row.commitHash);
+      return check(row);
+    };
+    const stats = await run(c, pgliteDb, async () => {}, "backfill");
+
+    expect(stats.scanned).toBe(2);
+    expect(seen).toEqual([HASH(2), HASH(1)]);
+    expect(
+      await rows(
+        `SELECT v.version, va.build_checked_at IS NOT NULL AS checked
+         FROM variants va JOIN versions v ON v.id = va.version_id ORDER BY v.version`,
+      ),
+    ).toEqual([
+      { version: "2.12.1", checked: true },
+      { version: "2.12.2", checked: true },
+      { version: "2.12.3", checked: false },
+    ]);
+
+    // A second run has nothing left to do.
+    expect((await run(c, pgliteDb, async () => {}, "backfill")).scanned).toBe(0);
+  });
+
+  test("a backfill that runs out of time leaves the rest for the next run", async () => {
+    await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO }, go: { version: "1.22.5", storeHash: "g".repeat(32) } });
+    await db.exec(`UPDATE commits SET imported_at = now() - interval '10 days'`);
+    const c = checker({ cached: [HELLO, "g".repeat(32)], failed: [] });
+    // The time budget runs out while the first row is being checked.
+    let late = false;
+    const check = c.check.bind(c);
+    c.check = async (row) => {
+      late = true;
+      return check(row);
+    };
+    const deadline = Date.now() + 60_000;
+    const out = await runBuildCheck(
+      pgliteDb,
+      c,
+      { scope: "backfill", windowDays: 7, deadline, batchSize: 1, now: () => (late ? deadline : Date.now()) },
+      () => {},
+    );
+    c.check = check;
+    expect(out.scanned).toBe(1);
+    expect(out.stoppedEarly).toBe("time budget used up");
+    expect((await run(c, pgliteDb, async () => {}, "backfill")).scanned).toBe(1);
+    expect(await rows(`SELECT count(*)::int AS n FROM variants WHERE build_checked_at IS NULL`)).toEqual([{ n: 0 }]);
   });
 
   test("no row starts after the deadline, and the rows already checked are written", async () => {
