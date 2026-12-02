@@ -4,6 +4,8 @@ import {
   BuildChecker,
   HttpService,
   ReleaseStorePaths,
+  derivationName,
+  drvNameVersion,
   hydraVerdict,
   nameMayMatch,
   paceFromEnv,
@@ -203,6 +205,8 @@ describe("BuildChecker", () => {
     outPath: overrides.outPath ?? OUT,
     attrPath: "hadolint",
     system: "x86_64-linux",
+    outputs: [{ name: "out", path: overrides.outPath ?? OUT, default: true }],
+    commitSeq: 2,
     commitHash: "332be32d7d0c" + "0".repeat(28),
     committedAt: overrides.committedAt ?? overrides.importedAt ?? new Date(0),
     importedAt: overrides.importedAt ?? new Date(0),
@@ -283,6 +287,160 @@ describe("BuildChecker", () => {
     const { c, h } = checker(cacheThen(404));
     expect(await c.check(row({ outPath: "" }))).toBe("inconclusive");
     expect(h.calls).toEqual([]);
+  });
+});
+
+describe("findRepair", () => {
+  // hadolint 2.15.1 built at an earlier commit (build 200, path GOOD), then
+  // a rebuild of the same version failed (build 300, path OUT).
+  const GOOD_HASH = "g".repeat(32);
+  const GOOD = `/nix/store/${GOOD_HASH}-hadolint-2.15.1`;
+  const OLD_REV = "a".repeat(40);
+  const NEWER_REV = "b".repeat(40);
+  const row = (outputs = [{ name: "out", path: OUT, default: true }]) => ({
+    id: 1,
+    storeHash: HASH,
+    outPath: outputs[0]!.path,
+    outputs,
+    attrPath: "hadolint",
+    system: "x86_64-linux",
+    commitSeq: 5,
+    commitHash: "c".repeat(40),
+    committedAt: new Date(0),
+    importedAt: new Date(0),
+    buildFailedAt: new Date(0),
+    checkedAtText: null,
+  });
+
+  function setup(
+    opts: {
+      builds?: unknown[];
+      good?: Record<string, unknown>;
+      cached?: string[];
+      evals?: Record<number, string>;
+    } = {},
+  ) {
+    const builds = opts.builds ?? [
+      { id: 300, finished: 1, buildstatus: 2, nixname: "hadolint-2.15.1" },
+      { id: 200, finished: 1, buildstatus: 0, nixname: "hadolint-2.15.1" },
+      { id: 150, finished: 1, buildstatus: 0, nixname: "hadolint-2.14.0" },
+    ];
+    const good = opts.good ?? { buildstatus: 0, buildoutputs: { out: { path: GOOD } }, jobsetevals: [10, 11] };
+    const evals = opts.evals ?? { 10: OLD_REV, 11: NEWER_REV };
+    const cached = opts.cached ?? [GOOD_HASH];
+    const h = harness((url) => {
+      if (url.endsWith(".narinfo")) {
+        return new Response(null, { status: cached.some((c) => url.endsWith(`/${c}.narinfo`)) ? 200 : 404 });
+      }
+      if (url.includes("/api/latestbuilds")) return json(builds);
+      if (url.endsWith("/build/200")) return json(good);
+      const ev = /\/eval\/(\d+)$/.exec(url);
+      if (ev !== null && evals[Number(ev[1])] !== undefined) {
+        return json({ id: Number(ev[1]), jobsetevalinputs: { nixpkgs: { revision: evals[Number(ev[1])] } } });
+      }
+      return new Response(null, { status: 404 });
+    });
+    const cache = new HttpService({ name: "cache", minIntervalMs: 0, maxAttempts: 1 }, h.deps);
+    const hydra = new HttpService({ name: "hydra", minIntervalMs: 0, maxAttempts: 1, breakAfter: 100 }, h.deps);
+    return { c: new BuildChecker(cache, hydra, null, h.now), h };
+  }
+
+  test("points at the newest imported commit whose evaluation built the same version", async () => {
+    const { c, h } = setup();
+    // Eval 11 (newer) evaluated a commit we never imported; eval 10 is ours.
+    const repair = await c.findRepair(row(), new Map([[OLD_REV, 3]]));
+    expect(repair).toEqual({
+      commitSeq: 3,
+      commitHash: OLD_REV,
+      storeHash: GOOD_HASH,
+      outputs: [{ name: "out", path: GOOD, default: true, repaired: true }],
+      buildId: 200,
+    });
+    expect(h.calls.filter((u) => u.includes("/eval/"))).toEqual([
+      "https://hydra.nixos.org/eval/11",
+      "https://hydra.nixos.org/eval/10",
+    ]);
+    // Another version's build (2.14.0) is never fetched.
+    expect(h.calls.some((u) => u.endsWith("/build/150"))).toBe(false);
+  });
+
+  test("eval revisions are looked up once per run", async () => {
+    const { c, h } = setup();
+    await c.findRepair(row(), new Map([[OLD_REV, 3]]));
+    await c.findRepair(row(), new Map([[OLD_REV, 3]]));
+    expect(h.calls.filter((u) => u.endsWith("/eval/10"))).toHaveLength(1);
+  });
+
+  test("no repair when the earlier build is gone from the cache", async () => {
+    const { c } = setup({ cached: [] });
+    expect(await c.findRepair(row(), new Map([[OLD_REV, 3]]))).toBeNull();
+  });
+
+  test("no repair when none of the build's evaluations is a commit we imported", async () => {
+    const { c } = setup();
+    expect(await c.findRepair(row(), new Map([["f".repeat(40), 3]]))).toBeNull();
+  });
+
+  test("no repair from a build of another version", async () => {
+    const { c } = setup({ builds: [{ id: 200, finished: 1, buildstatus: 0, nixname: "hadolint-2.14.0" }] });
+    expect(await c.findRepair(row(), new Map([[OLD_REV, 3]]))).toBeNull();
+  });
+
+  test("no repair when the build's outputs differ from the variant's", async () => {
+    const { c } = setup({
+      good: {
+        buildstatus: 0,
+        buildoutputs: { out: { path: GOOD }, doc: { path: `/nix/store/${"d".repeat(32)}-hadolint-2.15.1-doc` } },
+        jobsetevals: [10],
+      },
+    });
+    expect(await c.findRepair(row(), new Map([[OLD_REV, 3]]))).toBeNull();
+  });
+
+  test("every output must be cached, and a non-out default output is matched by name", async () => {
+    const BIN = `/nix/store/${GOOD_HASH}-hadolint-2.15.1-bin`;
+    const MAN = `/nix/store/${"m".repeat(32)}-hadolint-2.15.1-man`;
+    const outputs = [
+      { name: "bin", path: OUT + "-bin", default: true },
+      { name: "man", path: OUT + "-man", default: false },
+    ];
+    const good = { buildstatus: 0, buildoutputs: { bin: { path: BIN }, man: { path: MAN } }, jobsetevals: [10] };
+    expect(await setup({ good }).c.findRepair(row(outputs), new Map([[OLD_REV, 3]]))).toBeNull();
+    const repair = await setup({ good, cached: [GOOD_HASH, "m".repeat(32)] }).c.findRepair(
+      row(outputs),
+      new Map([[OLD_REV, 3]]),
+    );
+    expect(repair?.outputs).toEqual([
+      { name: "bin", path: BIN, default: true, repaired: true },
+      { name: "man", path: MAN, default: false, repaired: true },
+    ]);
+  });
+
+  test("no repair when the derivation name doesn't carry the version", async () => {
+    // gitwatch's name is just "gitwatch": every version shares it, so an
+    // older build of another version would pass every other check.
+    const GITWATCH = `/nix/store/${HASH}-gitwatch`;
+    const { c, h } = setup({
+      builds: [{ id: 200, finished: 1, buildstatus: 0, nixname: "gitwatch" }],
+      good: { buildstatus: 0, buildoutputs: { out: { path: `/nix/store/${GOOD_HASH}-gitwatch` } }, jobsetevals: [10] },
+    });
+    expect(await c.findRepair(row([{ name: "out", path: GITWATCH, default: true }]), new Map([[OLD_REV, 3]]))).toBeNull();
+    expect(h.calls).toEqual([]);
+  });
+
+  test("drvNameVersion splits like Nix's parseDrvName", () => {
+    expect(drvNameVersion("grass-8.5.0")).toBe("8.5.0");
+    expect(drvNameVersion("python3.13-epitran-1.35.2")).toBe("1.35.2");
+    expect(drvNameVersion("gitwatch")).toBe("");
+    expect(drvNameVersion("dotacat-v0.3.0")).toBe("");
+    expect(drvNameVersion("nix-info")).toBe("");
+  });
+
+  test("derivationName strips the hash and a non-out output's suffix", () => {
+    expect(derivationName([{ name: "out", path: OUT, default: true }])).toBe("hadolint-2.15.1");
+    expect(derivationName([{ name: "bin", path: "/nix/store/abc-foo-1.0-bin", default: true }])).toBe("foo-1.0");
+    expect(derivationName([{ name: "bin", path: "/nix/store/abc-foo-1.0", default: true }])).toBeNull();
+    expect(derivationName([])).toBeNull();
   });
 });
 

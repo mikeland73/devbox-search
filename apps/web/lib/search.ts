@@ -75,7 +75,8 @@ export interface ResultPackage {
   insecure: boolean;
   prerelease: boolean;
   platforms: string[];
-  outputs: Array<{ name: string; path: string; default: boolean }>;
+  /** `repaired` marks a variant the build checker pinned to an earlier commit. */
+  outputs: Array<{ name: string; path: string; default: boolean; repaired?: boolean }>;
   /**
    * Every system this row's version exists on. Distinct from `platforms`,
    * which is what the package *declares* (meta.platforms) rather than what

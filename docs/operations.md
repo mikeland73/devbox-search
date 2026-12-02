@@ -113,6 +113,25 @@ variant it reached a verdict for (`packages/indexer/src/buildCheck.ts`).
   few builds, so a failed build that has scrolled out of it says nothing.
   An import that writes a new store path for a variant clears both columns,
   so the new path gets a fresh check.
+- **Failed rebuilds are repaired when they can be.** A failure is often a
+  regression: the version built at an earlier commit, then a rebuild of the
+  same version broke (grass 8.5.0 on aarch64-darwin, Nov 2026). The index
+  keeps one store path per version, system and attribute, so the import
+  already replaced the working one. Before marking, check-builds asks Hydra
+  for an earlier successful build of the same derivation name (`job`'s
+  latest builds), checks every output is in the cache, and walks that
+  build's evaluations, newest first (up to 10, cached per run), to a nixpkgs
+  revision in `commits`. It then points the variant at that commit and path
+  instead of marking it ("repaired" in the log and summary). `content_hash`
+  is left as the newest eval's, so the next import of the same broken
+  derivation sees no change and keeps the repair; when nixpkgs changes the
+  package, the import writes the new path and it is checked afresh. No
+  match (no working build in Hydra's last 5, gone from the cache, or not at
+  a commit we imported) leaves the mark. Packages whose derivation name
+  carries no version (`gitwatch`, `dotacat-v0.3.0`, unversioned tools; their
+  version comes from `meta._devboxSearchVersion`) are never repaired: every
+  version shares the name, so it can't prove the build is the same version. Existing marks get the same try
+  when they are re-checked.
 - A path missing from the cache with no failed build, in a commit imported
   under 3 days ago, stays unchecked ("pending"): Hydra may still be on it.
 - **Hydra is only asked about the last 90 days.** Its build list for a job
