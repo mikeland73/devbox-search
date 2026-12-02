@@ -497,10 +497,13 @@ export class BuildChecker {
     const cached = await cachePresence(this.cache, row.storeHash);
     if (cached === "present") return "cached";
     if (cached === "unknown") return "inconclusive";
-    // A marked row is always asked: skipping Hydra would clear the mark
-    // without anything having shown the build is fixed.
+    // Already marked and still not built: the mark stands. Hydra's job list
+    // only reaches its last few builds, so once newer builds push the
+    // failed one out, its silence is not evidence the path was ever built.
+    // Only the path turning up (release list or cache) clears a mark.
+    if (row.buildFailedAt !== null) return "failed";
     const old = this.now() - row.committedAt.getTime() > this.hydraLookbackDays * 86_400_000;
-    if (old && row.buildFailedAt === null) return "not-asked";
+    if (old) return "not-asked";
 
     const verdict = await hydraVerdict(this.hydra, row.attrPath, row.system, row.outPath);
     if (verdict === "failed") return "failed";

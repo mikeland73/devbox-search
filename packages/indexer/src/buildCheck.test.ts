@@ -196,7 +196,7 @@ describe("hydraVerdict", () => {
 
 describe("BuildChecker", () => {
   const row = (
-    overrides: Partial<{ importedAt: Date; committedAt: Date; outPath: string; buildFailedAt: Date }> = {},
+    overrides: Partial<{ importedAt: Date; committedAt: Date; outPath: string; buildFailedAt: Date | null }> = {},
   ) => ({
     id: 1,
     storeHash: HASH,
@@ -236,6 +236,19 @@ describe("BuildChecker", () => {
     expect(h.calls).toEqual([`https://cache.nixos.org/${HASH}.narinfo`]);
   });
 
+  test("a mark stands while the path is still not built, without asking Hydra", async () => {
+    // Hydra's recent builds no longer include the failed one: no evidence
+    // either way, so the mark is kept rather than cleared.
+    const { c, h } = checker(cacheThen(404, hydraRoute([], {})), []);
+    expect(await c.check(row({ buildFailedAt: new Date(0) }))).toBe("failed");
+    expect(h.calls).toEqual([`https://cache.nixos.org/${HASH}.narinfo`]);
+  });
+
+  test("a mark is cleared once the path is cached", async () => {
+    const { c } = checker(cacheThen(200));
+    expect(await c.check(row({ buildFailedAt: new Date(0) }))).toBe("cached");
+  });
+
   test("missing from the cache and failed on Hydra is a failure", async () => {
     const { c } = checker(cacheThen(404, hydraRoute([failedBuild], { 354498752: detail(2, OUT) })), []);
     expect(await c.check(row())).toBe("failed");
@@ -260,8 +273,8 @@ describe("BuildChecker", () => {
     expect(h.calls.some((u) => u.includes("hydra"))).toBe(false);
   });
 
-  test("a marked row is asked about even past the lookback, so its mark isn't dropped unproven", async () => {
-    const { c } = checker(cacheThen(404, hydraRoute([failedBuild], { 354498752: detail(2, OUT) })));
+  test("a marked row past the lookback keeps its mark rather than being recorded not-asked", async () => {
+    const { c } = checker(cacheThen(404));
     const old = new Date(-120 * 86_400_000);
     expect(await c.check(row({ importedAt: old, committedAt: old, buildFailedAt: old }))).toBe("failed");
   });

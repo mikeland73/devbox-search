@@ -108,7 +108,9 @@ variant it reached a verdict for (`packages/indexer/src/buildCheck.ts`).
   outcomes and per-service request counts. Rows left unchecked are retried
   on the next run, for commits imported in the last 7 days.
 - **Marks heal.** A mark from the last 14 days is re-checked after 12 hours
-  and cleared if the path is now in the cache or Hydra's retry succeeded.
+  and cleared only once the path is in the cache (a successful retry puts
+  it there). Hydra is not asked again: its job list reaches only the last
+  few builds, so a failed build that has scrolled out of it says nothing.
   An import that writes a new store path for a variant clears both columns,
   so the new path gets a fresh check.
 - A path missing from the cache with no failed build, in a commit imported
