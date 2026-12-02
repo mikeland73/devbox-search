@@ -430,6 +430,18 @@ export function derivationName(outputs: VariantOutput[]): string | null {
   return name.endsWith(suffix) ? name.slice(0, -suffix.length) : null;
 }
 
+/**
+ * The version part of a derivation name, as Nix's `builtins.parseDrvName`
+ * splits it: everything after the first `-` not followed by a letter
+ * (`grass-8.5.0` → `8.5.0`, `gitwatch` → "", `dotacat-v0.3.0` → "").
+ */
+export function drvNameVersion(drvName: string): string {
+  for (let i = 0; i < drvName.length - 1; i++) {
+    if (drvName[i] === "-" && !/[A-Za-z]/.test(drvName[i + 1]!)) return drvName.slice(i + 1);
+  }
+  return "";
+}
+
 interface HydraBuildWithEvals extends HydraBuild {
   jobsetevals?: unknown;
 }
@@ -598,7 +610,12 @@ export class BuildChecker {
    */
   async findRepair(row: CheckRow, commits: ReadonlyMap<string, number>): Promise<Repair | null> {
     const drvName = derivationName(row.outputs);
-    if (drvName === null) return null;
+    // The same derivation name means the same version only when the name
+    // carries one. For names that don't (`gitwatch`, `dotacat-v0.3.0`,
+    // unversioned tools), eval.nix passes the version separately in
+    // meta._devboxSearchVersion and every version shares the name, so an
+    // older build could pass every check below. Those are never repaired.
+    if (drvName === null || drvNameVersion(drvName) === "") return null;
     const job = `${row.attrPath}.${row.system}`;
     const listUrl =
       `${HYDRA_URL}api/latestbuilds?nr=${HYDRA_BUILDS_PER_JOB}` +

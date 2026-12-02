@@ -127,7 +127,10 @@ variant it reached a verdict for (`packages/indexer/src/buildCheck.ts`).
   derivation sees no change and keeps the repair; when nixpkgs changes the
   package, the import writes the new path and it is checked afresh. No
   match (no working build in Hydra's last 5, gone from the cache, or not at
-  a commit we imported) leaves the mark. Existing marks get the same try
+  a commit we imported) leaves the mark. Packages whose derivation name
+  carries no version (`gitwatch`, `dotacat-v0.3.0`, unversioned tools; their
+  version comes from `meta._devboxSearchVersion`) are never repaired: every
+  version shares the name, so it can't prove the build is the same version. Existing marks get the same try
   when they are re-checked.
 - A path missing from the cache with no failed build, in a commit imported
   under 3 days ago, stays unchecked ("pending"): Hydra may still be on it.

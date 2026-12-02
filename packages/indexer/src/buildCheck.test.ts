@@ -5,6 +5,7 @@ import {
   HttpService,
   ReleaseStorePaths,
   derivationName,
+  drvNameVersion,
   hydraVerdict,
   nameMayMatch,
   paceFromEnv,
@@ -413,6 +414,26 @@ describe("findRepair", () => {
       { name: "bin", path: BIN, default: true },
       { name: "man", path: MAN, default: false },
     ]);
+  });
+
+  test("no repair when the derivation name doesn't carry the version", async () => {
+    // gitwatch's name is just "gitwatch": every version shares it, so an
+    // older build of another version would pass every other check.
+    const GITWATCH = `/nix/store/${HASH}-gitwatch`;
+    const { c, h } = setup({
+      builds: [{ id: 200, finished: 1, buildstatus: 0, nixname: "gitwatch" }],
+      good: { buildstatus: 0, buildoutputs: { out: { path: `/nix/store/${GOOD_HASH}-gitwatch` } }, jobsetevals: [10] },
+    });
+    expect(await c.findRepair(row([{ name: "out", path: GITWATCH, default: true }]), new Map([[OLD_REV, 3]]))).toBeNull();
+    expect(h.calls).toEqual([]);
+  });
+
+  test("drvNameVersion splits like Nix's parseDrvName", () => {
+    expect(drvNameVersion("grass-8.5.0")).toBe("8.5.0");
+    expect(drvNameVersion("python3.13-epitran-1.35.2")).toBe("1.35.2");
+    expect(drvNameVersion("gitwatch")).toBe("");
+    expect(drvNameVersion("dotacat-v0.3.0")).toBe("");
+    expect(drvNameVersion("nix-info")).toBe("");
   });
 
   test("derivationName strips the hash and a non-out output's suffix", () => {
