@@ -23,7 +23,7 @@
  *   #5 LIKE wildcards in user input are escaped.
  */
 
-import { and, asc, desc, eq, isNotNull, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { escapeLike, normalize } from "@devbox-search/core";
 import { commits, createServingClient, meta, packages, schema, variants, versions } from "@devbox-search/db";
@@ -413,43 +413,64 @@ async function pickConstrainedVersionId(
   }
 
   // Semver-expressible constraint: filter with the indexed columns, then
-  // apply the precise range check in the application (the candidate set is
-  // one package's versions, which is small).
-  const candidates = await db()
-    .select({
-      id: versions.id,
-      version: versions.version,
-      major: versions.semverMajor,
-      minor: versions.semverMinor,
-      patch: versions.semverPatch,
-      pre: versions.semverPre,
-      sortKey: versions.sortKey,
-      failed,
-    })
-    .from(variants)
-    .innerJoin(versions, eq(versions.id, variants.versionId))
-    .innerJoin(packages, eq(packages.id, versions.packageId))
-    .where(and(...scope, isNotNull(versions.semverMajor), semverBounds(constraint)))
-    // Newest first, not failed-first: semverBounds only narrows by major, so
-    // putting healthy rows first could let older non-matching versions fill
-    // the limit and hide a failed version that is the only match. The
-    // preference is applied below, among the rows that satisfy the range.
-    .orderBy(desc(versions.sortKey))
-    .limit(1000);
-
+  // apply the precise range check in the application. semverBounds only
+  // narrows by major, so the candidates are read newest first, one page of
+  // versions at a time, until a match without a build failure turns up.
+  //
+  // Newest first, not failed-first: putting healthy rows first could let
+  // older non-matching versions fill a page and hide a failed version that is
+  // the only match. The preference is applied below, among the versions that
+  // satisfy the range. Paging (rather than one capped read) keeps a run of
+  // newer failed matches from hiding an older healthy one; the common case
+  // still ends on the first page.
   let firstFailed: number | undefined;
-  for (const c of candidates) {
-    if (
-      satisfies(constraint, {
-        major: c.major!,
-        minor: c.minor ?? 0,
-        patch: c.patch ?? 0,
-        prerelease: c.pre ?? "",
+  let after: { sortKey: Uint8Array; id: number } | undefined;
+  for (;;) {
+    const page = await db()
+      .selectDistinct({
+        id: versions.id,
+        major: versions.semverMajor,
+        minor: versions.semverMinor,
+        patch: versions.semverPatch,
+        pre: versions.semverPre,
+        sortKey: versions.sortKey,
+        failed,
       })
-    ) {
-      if (!c.failed) return c.id;
-      firstFailed ??= c.id;
+      .from(variants)
+      .innerJoin(versions, eq(versions.id, variants.versionId))
+      .innerJoin(packages, eq(packages.id, versions.packageId))
+      .where(
+        and(
+          ...scope,
+          isNotNull(versions.semverMajor),
+          semverBounds(constraint),
+          after === undefined
+            ? undefined
+            : or(
+                lt(versions.sortKey, after.sortKey),
+                and(eq(versions.sortKey, after.sortKey), lt(versions.id, after.id)),
+              ),
+        ),
+      )
+      .orderBy(desc(versions.sortKey), desc(versions.id))
+      .limit(CANDIDATE_PAGE);
+
+    for (const c of page) {
+      if (
+        satisfies(constraint, {
+          major: c.major!,
+          minor: c.minor ?? 0,
+          patch: c.patch ?? 0,
+          prerelease: c.pre ?? "",
+        })
+      ) {
+        if (!c.failed) return c.id;
+        firstFailed ??= c.id;
+      }
     }
+    if (page.length < CANDIDATE_PAGE) break;
+    const last = page[page.length - 1]!;
+    after = { sortKey: last.sortKey, id: last.id };
   }
   if (firstFailed !== undefined) return firstFailed;
 
@@ -457,6 +478,9 @@ async function pickConstrainedVersionId(
   // aren't strict semver (e.g. "3.1.1w"), so fall back to prefix matching.
   return pickConstrainedVersionIdFallback(term, version, scope, failed);
 }
+
+/** Versions read per page when scanning range candidates. */
+const CANDIDATE_PAGE = 1000;
 
 async function pickConstrainedVersionIdFallback(
   _term: string,

@@ -144,13 +144,15 @@ function renderResolve(pkg: V2Pkg, constraint: string, resolved: V2Resolve | nul
 
 /**
  * A warning when the answer itself failed to build somewhere. Resolution
- * only lands on such a version when every version matching the constraint
- * failed (an exact pin, or a range whose matches all failed), so it says so.
+ * lands on such a version only when nothing that matches ranks above it: an
+ * exact pin, a range whose matches all failed, or `latest` when the versions
+ * that built are marked broken (latestOrder ranks "not broken" above "no
+ * build failure"). The reason given has to hold in all three cases.
  */
 function resolvedFailedNote(pkg: V2Pkg, constraint: string, resolved: V2Resolve): string {
   const release = pkg.releases.find((r) => r.version === resolved.version);
   if (release === undefined || !release.build_failed) return "";
-  return `<p class="warn">${buildFailedNote(release)} It is resolved anyway because every version matching <code>${esc(pkg.name)}@${esc(constraint)}</code> failed to build.</p>`;
+  return `<p class="warn">${buildFailedNote(release)} It is resolved anyway because no other version matching <code>${esc(pkg.name)}@${esc(constraint)}</code> ranks above it: any other match also failed to build or is marked broken.</p>`;
 }
 
 const INDICATOR = ["aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux"];
@@ -173,7 +175,7 @@ function renderReleases(pkg: V2Pkg, resolved: V2Resolve | null): string {
   </tbody>
 </table>
 </div>
-<p class="legend">Prereleases are listed but <code>latest</code> never picks one. A <span class="badge broken">build failed</span> version failed on nixpkgs’ Hydra and isn’t in the binary cache; <code>latest</code> and version ranges prefer a matching version that built, and pick it only when every match failed. “varies” means each system last changed at a different nixpkgs commit — the release page lists them.</p>`;
+<p class="legend">Prereleases are listed but <code>latest</code> never picks one. A <span class="badge broken">build failed</span> version failed on nixpkgs’ Hydra and isn’t in the binary cache; <code>latest</code> and version ranges prefer a matching version that built, and pick a failed one only when every other match also failed or is marked broken. “varies” means each system last changed at a different nixpkgs commit — the release page lists them.</p>`;
 }
 
 function renderReleaseRow(name: string, r: V2Release, resolved: V2Resolve | null): string {
