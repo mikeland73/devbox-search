@@ -103,7 +103,7 @@ function renderPlatform(p: V2Platform): string {
   const flags: string[] = [];
   if (p.broken) flags.push(`<span class="badge broken">broken</span>`);
   if (p.build_failed) {
-    flags.push(`<span class="badge broken" title="Hydra failed to build this store path; it is not in the binary cache">build failed</span>`);
+    flags.push(`<span class="badge broken" title="Hydra failed to build this version on this system (on at least one of its attribute paths); it is not in the binary cache">build failed</span>`);
   }
   if (p.insecure) flags.push(`<span class="badge broken">insecure</span>`);
   const outputs = p.outputs

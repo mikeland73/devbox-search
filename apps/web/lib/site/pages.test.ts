@@ -337,7 +337,7 @@ describe("release page", () => {
     expect(page).toContain('class="warn"');
     expect(page).toContain("on <code>aarch64-darwin</code>");
     // One per-system flag, on the darwin row only.
-    expect(page.match(/title="Hydra failed to build this store path[^"]*">build failed</g)?.length).toBe(1);
+    expect(page.match(/title="Hydra failed to build this version on this system[^"]*">build failed</g)?.length).toBe(1);
   });
 });
 

@@ -1598,7 +1598,7 @@ One release of a search result.
 | `date` | string (RFC 3339) | yes |  |
 | `outputs` | array of [Output](#output) | yes |  |
 | `broken` | boolean | yes | `meta.broken` for this system. |
-| `build_failed` | boolean | yes | Hydra built this exact store path and the build failed (or a dependency's did), and it is not in the binary cache, so installing it means building from source. Set only on that evidence; a path Hydra never built (unfree, unsupported) is not flagged. |
+| `build_failed` | boolean | yes | Hydra failed to build this version on this system (the build or a dependency's failed) and the store path is not in the binary cache, so installing it means building from source. When the version has several attribute paths on the system, this is true if any of them failed, not only the one in `attribute_path`. Set only on that evidence; a path Hydra never built (unfree, unsupported) is not flagged. |
 | `insecure` | boolean | yes | `meta.insecure` for this system. |
 
 ### V1PackageVersion
