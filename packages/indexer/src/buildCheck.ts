@@ -32,6 +32,17 @@
  *     to read its output paths. Hydra is slow and rate-limits, so it gets one request
  *     at a time and backs off on any sign of trouble (HttpService).
  *
+ * Repair. A failed variant is often a regression: the same version built at
+ * an earlier commit, then a rebuild (a dependency changed) broke. The index
+ * keeps one store path per (version, system, attribute), so the import has
+ * already replaced the working path. Hydra still has it: findRepair looks
+ * for an earlier successful build of the same derivation name among the
+ * job's latest builds, checks the cache has its outputs, and walks the
+ * build's evaluations (newest first) to a nixpkgs revision we imported. The
+ * variant is then pointed at that commit and path (REPAIR_VARIANTS) instead
+ * of being marked, so `latest` stays on the version and devbox installs the
+ * build that works. No match leaves the mark, and resolution skips it.
+ *
  * Writes take the import's advisory lock, one short transaction per batch,
  * so they never interleave with an import's upserts (which clear the
  * verdict when a store path changes: see RESET_BUILD_STATUS in importSql.ts).
@@ -367,6 +378,62 @@ export async function hydraVerdict(
   return "not-failed";
 }
 
+// ---------------------------------------------------------------------------
+// Repair: an earlier build of the same version that Hydra did build
+// ---------------------------------------------------------------------------
+
+/** One of a variant's outputs, as variants.outputs stores them. */
+export interface VariantOutput {
+  name: string;
+  path: string;
+  default: boolean;
+}
+
+/**
+ * A working store path of the same derivation name (so the same version)
+ * from an earlier nixpkgs commit we imported: Hydra built it, the cache has
+ * every output, and `nix shell github:NixOS/nixpkgs/<commitHash>#<attr>`
+ * gives exactly these paths.
+ */
+export interface Repair {
+  commitSeq: number;
+  commitHash: string;
+  storeHash: string;
+  outputs: VariantOutput[];
+  /** The Hydra build it came from, for the log. */
+  buildId: number;
+}
+
+/** Successful builds of the job tried per failed variant. */
+export const REPAIR_BUILDS_PER_JOB = 2;
+/** Evaluations of one build looked up, newest first, to find an imported commit. */
+export const REPAIR_EVALS_PER_BUILD = 10;
+
+/** The hash part of a store path: `/nix/store/<hash>-<name>`. */
+export function storeHashOf(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  return base.slice(0, base.indexOf("-"));
+}
+
+/**
+ * The derivation name (`grass-8.5.0`) behind a variant's outputs: the
+ * default output's path minus its hash, minus the `-<output>` suffix every
+ * output but `out` carries. Null when the outputs don't say.
+ */
+export function derivationName(outputs: VariantOutput[]): string | null {
+  const first = outputs[0];
+  if (first === undefined || first.path === "" || first.name === "") return null;
+  const base = first.path.slice(first.path.lastIndexOf("/") + 1);
+  const name = base.slice(base.indexOf("-") + 1);
+  if (first.name === "out") return name;
+  const suffix = `-${first.name}`;
+  return name.endsWith(suffix) ? name.slice(0, -suffix.length) : null;
+}
+
+interface HydraBuildWithEvals extends HydraBuild {
+  jobsetevals?: unknown;
+}
+
 /** Decompresses with the system `xz`, which every runner image ships. */
 export function xzDecompress(data: Uint8Array): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -457,7 +524,10 @@ export interface CheckRow {
   outPath: string;
   attrPath: string;
   system: string;
+  /** variants.outputs; the first is the default output (outPath). */
+  outputs: VariantOutput[];
   /** The commit of the variant's last content change. */
+  commitSeq: number;
   commitHash: string;
   committedAt: Date;
   importedAt: Date;
@@ -511,6 +581,91 @@ export class BuildChecker {
     const ageMs = this.now() - row.importedAt.getTime();
     return ageMs < PENDING_DAYS * 86_400_000 ? "pending" : "not-built";
   }
+
+  /** Eval id → the nixpkgs revision it evaluated; evals repeat across jobs. */
+  private readonly evalRevisions = new Map<number, Promise<string | null>>();
+
+  /**
+   * For a variant whose store path failed: the newest earlier build of the
+   * same derivation name (same package, same version) that Hydra built and
+   * the cache still has, at a commit we imported (`commits`, hash → seq).
+   * Null when there is none, or any lookup went unanswered (the row stays
+   * marked, and the next re-check of the mark tries again).
+   *
+   * Hydra's job list only reaches its last few builds, so this finds
+   * recent regressions (a version that built, then broke on a rebuild),
+   * which are what a new failure usually is.
+   */
+  async findRepair(row: CheckRow, commits: ReadonlyMap<string, number>): Promise<Repair | null> {
+    const drvName = derivationName(row.outputs);
+    if (drvName === null) return null;
+    const job = `${row.attrPath}.${row.system}`;
+    const listUrl =
+      `${HYDRA_URL}api/latestbuilds?nr=${HYDRA_BUILDS_PER_JOB}` +
+      `&project=${HYDRA_PROJECT}&jobset=${HYDRA_JOBSET}&job=${encodeURIComponent(job)}`;
+    const builds = await this.hydra.requestJson(listUrl, Array.isArray);
+    if (!Array.isArray(builds)) return null;
+
+    const candidates = (builds as HydraBuildSummary[])
+      .filter((b) => b.finished === 1 && b.buildstatus === 0 && b.nixname === drvName && typeof b.id === "number")
+      .map((b) => b.id as number)
+      .sort((a, b) => b - a)
+      .slice(0, REPAIR_BUILDS_PER_JOB);
+
+    for (const id of candidates) {
+      const detail = (await this.hydra.requestJson(`${HYDRA_URL}build/${id}`, isObject)) as
+        | HydraBuildWithEvals
+        | undefined;
+      if (detail === undefined || detail.buildstatus !== 0) continue;
+
+      // Same outputs, each with a path, none of them the failed one.
+      const built = detail.buildoutputs ?? {};
+      if (Object.keys(built).length !== row.outputs.length) continue;
+      const outputs = row.outputs.map((o) => ({ ...o, path: built[o.name]?.path }));
+      if (!outputs.every((o): o is VariantOutput => typeof o.path === "string" && o.path.startsWith("/nix/store/"))) {
+        continue;
+      }
+      if (outputs[0]!.path === row.outPath) continue;
+
+      let allCached = true;
+      for (const o of outputs) {
+        if ((await cachePresence(this.cache, storeHashOf(o.path))) !== "present") {
+          allCached = false;
+          break;
+        }
+      }
+      if (!allCached) continue;
+
+      const evals = Array.isArray(detail.jobsetevals)
+        ? (detail.jobsetevals as unknown[]).filter((e): e is number => typeof e === "number").sort((a, b) => b - a)
+        : [];
+      for (const evalId of evals.slice(0, REPAIR_EVALS_PER_BUILD)) {
+        const revision = await this.evalRevision(evalId);
+        const seq = revision === null ? undefined : commits.get(revision);
+        if (seq !== undefined) {
+          return { commitSeq: seq, commitHash: revision!, storeHash: storeHashOf(outputs[0]!.path), outputs, buildId: id };
+        }
+      }
+    }
+    return null;
+  }
+
+  private evalRevision(evalId: number): Promise<string | null> {
+    let revision = this.evalRevisions.get(evalId);
+    if (revision === undefined) {
+      revision = this.hydra.requestJson(`${HYDRA_URL}eval/${evalId}`, isObject).then((e) => {
+        const rev = (e as { jobsetevalinputs?: { nixpkgs?: { revision?: unknown } } } | undefined)?.jobsetevalinputs
+          ?.nixpkgs?.revision;
+        return typeof rev === "string" && /^[0-9a-f]{40}$/.test(rev) ? rev : null;
+      });
+      // An unanswered lookup isn't remembered, so a later row can retry it.
+      void revision.then((r) => {
+        if (r === null) this.evalRevisions.delete(evalId);
+      });
+      this.evalRevisions.set(evalId, revision);
+    }
+    return revision;
+  }
 }
 
 /** Whether an outcome is a verdict to record. The rest leave the row alone. */
@@ -525,7 +680,8 @@ export function isVerdict(outcome: Outcome): boolean {
 export const LOCK_TRY = "SELECT pg_try_advisory_xact_lock(hashtext('devbox-search-index')) AS locked";
 
 const ROW_COLUMNS = `
-  va.id, va.commit_seq, va.store_hash, coalesce(va.outputs->0->>'path', '') AS out_path, va.attr_path, va.system,
+  va.id, va.commit_seq, va.store_hash, coalesce(va.outputs->0->>'path', '') AS out_path, va.outputs,
+  va.attr_path, va.system,
   c.hash AS commit_hash, c.committed_at, c.imported_at, va.build_failed_at,
   va.build_checked_at::text AS checked_at_text
 `;
@@ -596,6 +752,43 @@ export const WRITE_VERDICTS = `
   RETURNING va.id
 `;
 
+/**
+ * $1 ids, $2 store hashes as read, $3 build_checked_at as read, $4 new
+ * commit seqs, $5 new store hashes, $6 new outputs (jsonb). Points a failed
+ * variant at the earlier commit whose build of the same version worked
+ * (BuildChecker.findRepair), and records it as checked and not failed.
+ * Same guard as WRITE_VERDICTS: only where the row is as it was read.
+ *
+ * content_hash is deliberately left alone. It is the import's change
+ * detector, computed from the newest eval, so the next import of an
+ * unchanged (still broken) derivation sees no change and keeps the repair;
+ * when nixpkgs changes the package (a fix, or any rebuild) the content
+ * differs, the import writes the new store path, and it is checked afresh.
+ */
+export const REPAIR_VARIANTS = `
+  UPDATE variants va SET
+    commit_seq = d.commit_seq,
+    store_hash = d.new_store_hash,
+    outputs = d.outputs::jsonb,
+    build_failed_at = NULL,
+    build_checked_at = now()
+  FROM unnest($1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::text[])
+    AS d(id, store_hash, checked_at, commit_seq, new_store_hash, outputs)
+  WHERE va.id = d.id AND va.store_hash = d.store_hash
+    AND va.build_checked_at::text IS NOT DISTINCT FROM d.checked_at
+  RETURNING va.id
+`;
+
+/** Every imported commit, hash → seq: where a repair may point. */
+export const COMMIT_SEQS = `SELECT seq, hash FROM commits`;
+
+/** A verdict to write: failed or not, and for a failed row, its repair if found. */
+interface Verdict {
+  row: CheckRow;
+  failed: boolean;
+  repair: Repair | null;
+}
+
 export interface BuildCheckDb {
   query<R>(sql: string, params?: unknown[]): Promise<{ rows: R[] }>;
 }
@@ -632,6 +825,8 @@ export interface RunStats {
   marked: number;
   /** Rows whose mark was cleared. */
   cleared: number;
+  /** Failed rows pointed at an earlier commit whose build of the same version worked. */
+  repaired: number;
   /** Rows whose verdict was written. */
   written: number;
   /** Verdicts not written because the row changed after it was read. */
@@ -645,6 +840,7 @@ interface RawRow {
   commit_seq: number;
   store_hash: string;
   out_path: string;
+  outputs: VariantOutput[] | string | null;
   attr_path: string;
   system: string;
   commit_hash: string;
@@ -659,8 +855,10 @@ function toCheckRow(r: RawRow): CheckRow {
     id: r.id,
     storeHash: r.store_hash,
     outPath: r.out_path,
+    outputs: (typeof r.outputs === "string" ? (JSON.parse(r.outputs) as VariantOutput[]) : r.outputs) ?? [],
     attrPath: r.attr_path,
     system: r.system,
+    commitSeq: r.commit_seq,
     commitHash: r.commit_hash,
     committedAt: new Date(r.committed_at),
     importedAt: new Date(r.imported_at),
@@ -675,6 +873,7 @@ function emptyStats(): RunStats {
     outcomes: { listed: 0, cached: 0, failed: 0, "not-built": 0, "not-asked": 0, pending: 0, inconclusive: 0 },
     marked: 0,
     cleared: 0,
+    repaired: 0,
     written: 0,
     superseded: 0,
     stoppedEarly: null,
@@ -704,13 +903,25 @@ export async function runBuildCheck(
     return null;
   };
 
+  // Where a repair may point: every imported commit, hash → seq. Loaded
+  // once; a commit imported during the run just isn't a candidate yet.
+  let commits: Map<string, number> | undefined;
+  const commitSeqs = async (): Promise<Map<string, number>> =>
+    (commits ??= new Map(
+      (await db.query<{ seq: number; hash: string }>(COMMIT_SEQS)).rows.map((r) => [r.hash, Number(r.seq)]),
+    ));
+
   /**
    * Checks a batch and writes what it found. No row starts once the
    * deadline has passed: those are left for the next run, and the rows
-   * already checked are still written. False when the run should stop.
+   * already checked are still written. A failed row gets a repair if Hydra
+   * has an earlier working build of the same version (findRepair). False
+   * when the run should stop.
    */
   async function checkBatch(rows: CheckRow[]): Promise<boolean> {
     const outcomes = new Array<Outcome | undefined>(rows.length);
+    const repairs = new Array<Repair | null>(rows.length).fill(null);
+    const known = await commitSeqs();
     let next = 0;
     let late = false;
     const worker = async () => {
@@ -720,31 +931,42 @@ export async function runBuildCheck(
           return;
         }
         const i = next++;
-        outcomes[i] = await checker.check(rows[i]!);
+        const outcome = await checker.check(rows[i]!);
+        outcomes[i] = outcome;
+        if (outcome === "failed" && !checker.hydra.disabled) repairs[i] = await checker.findRepair(rows[i]!, known);
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, worker));
 
-    const verdicts: Array<{ row: CheckRow; failed: boolean }> = [];
+    const verdicts: Verdict[] = [];
     rows.forEach((row, i) => {
       const outcome = outcomes[i];
       if (outcome === undefined) return;
       stats.scanned++;
       stats.outcomes[outcome]++;
       if (!isVerdict(outcome)) return;
-      verdicts.push({ row, failed: outcome === "failed" });
+      verdicts.push({ row, failed: outcome === "failed", repair: repairs[i] ?? null });
     });
     return (await write(verdicts)) && !late;
   }
 
   /** Counts and logs the changes a write actually made. */
-  function record(verdicts: Array<{ row: CheckRow; failed: boolean }>, writtenIds: Set<number>): void {
-    for (const { row, failed } of verdicts) {
+  function record(verdicts: Verdict[], writtenIds: Set<number>): void {
+    for (const { row, failed, repair } of verdicts) {
       if (!writtenIds.has(row.id)) {
         stats.superseded++;
         continue;
       }
       stats.written++;
+      if (repair !== null) {
+        stats.repaired++;
+        if (row.buildFailedAt === null) log(`build failed: ${row.attrPath} on ${row.system} (${row.outPath})`);
+        log(
+          `repaired: ${row.attrPath} on ${row.system} now points at ${repair.commitHash.slice(0, 12)} ` +
+            `(${repair.outputs[0]!.path}, Hydra build ${repair.buildId}) instead of ${row.outPath}`,
+        );
+        continue;
+      }
       if (failed && row.buildFailedAt === null) {
         stats.marked++;
         log(`build failed: ${row.attrPath} on ${row.system} (${row.outPath})`);
@@ -757,8 +979,10 @@ export async function runBuildCheck(
   }
 
   /** False when the deadline passed while an import held the lock. */
-  async function write(verdicts: Array<{ row: CheckRow; failed: boolean }>): Promise<boolean> {
+  async function write(verdicts: Verdict[]): Promise<boolean> {
     if (verdicts.length === 0) return true;
+    const plain = verdicts.filter((v) => v.repair === null);
+    const repaired = verdicts.filter((v) => v.repair !== null);
     for (;;) {
       await db.query("BEGIN");
       try {
@@ -773,14 +997,29 @@ export async function runBuildCheck(
           await sleep(options.lockRetryMs ?? 30_000);
           continue;
         }
-        const written = await db.query<{ id: number }>(WRITE_VERDICTS, [
-          verdicts.map((v) => v.row.id),
-          verdicts.map((v) => v.row.storeHash),
-          verdicts.map((v) => v.failed),
-          verdicts.map((v) => v.row.checkedAtText),
-        ]);
+        const ids: number[] = [];
+        if (plain.length > 0) {
+          const written = await db.query<{ id: number }>(WRITE_VERDICTS, [
+            plain.map((v) => v.row.id),
+            plain.map((v) => v.row.storeHash),
+            plain.map((v) => v.failed),
+            plain.map((v) => v.row.checkedAtText),
+          ]);
+          ids.push(...written.rows.map((r) => Number(r.id)));
+        }
+        if (repaired.length > 0) {
+          const written = await db.query<{ id: number }>(REPAIR_VARIANTS, [
+            repaired.map((v) => v.row.id),
+            repaired.map((v) => v.row.storeHash),
+            repaired.map((v) => v.row.checkedAtText),
+            repaired.map((v) => v.repair!.commitSeq),
+            repaired.map((v) => v.repair!.storeHash),
+            repaired.map((v) => JSON.stringify(v.repair!.outputs)),
+          ]);
+          ids.push(...written.rows.map((r) => Number(r.id)));
+        }
         await db.query("COMMIT");
-        record(verdicts, new Set(written.rows.map((r) => Number(r.id))));
+        record(verdicts, new Set(ids));
         return true;
       } catch (err) {
         await db.query("ROLLBACK").catch(() => undefined);
@@ -858,7 +1097,9 @@ export function summarize(stats: RunStats, services: HttpService[]): string {
     `| not built yet, asked again next run | ${stats.outcomes.pending} |`,
     `| inconclusive, asked again next run | ${stats.outcomes.inconclusive} |`,
     "",
-    `Newly marked failed: ${stats.marked}. Marks cleared: ${stats.cleared}. Verdicts written: ${stats.written}.` +
+    `Newly marked failed: ${stats.marked}. Marks cleared: ${stats.cleared}. ` +
+      `Repaired (pointed at an earlier working build of the same version): ${stats.repaired}. ` +
+      `Verdicts written: ${stats.written}.` +
       (stats.superseded > 0 ? ` Skipped (changed by another run or an import meanwhile): ${stats.superseded}.` : ""),
     "",
     "| service | requests | retries | gave up | pace at end |",

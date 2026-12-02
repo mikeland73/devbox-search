@@ -1175,6 +1175,69 @@ describe("build status (check-builds)", () => {
     expect(await rows(`SELECT count(*)::int AS n FROM variants WHERE build_checked_at IS NOT NULL`)).toEqual([{ n: 1 }]);
   });
 
+  test("a failed rebuild is pointed back at the earlier commit that built the same version", async () => {
+    // Day 1: hadolint 2.15.1 builds (OLD). Day 2: nixpkgs rebuilds the same
+    // version and Hydra fails it (NEW): grass 8.5.0 on aarch64-darwin.
+    const OLD = "o".repeat(32);
+    const NEW = "n".repeat(32);
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: OLD } });
+    await importDay(2, { hadolint: { version: "2.15.1", storeHash: NEW } });
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith(".narinfo")) return new Response(null, { status: url.includes(OLD) ? 200 : 404 });
+      if (url.includes("/api/latestbuilds")) {
+        return Response.json([
+          { id: 8, finished: 1, buildstatus: 2, nixname: "hadolint-2.15.1" },
+          { id: 6, finished: 1, buildstatus: 0, nixname: "hadolint-2.15.1" },
+        ]);
+      }
+      if (url.endsWith("/build/8")) {
+        return Response.json({ buildstatus: 2, buildoutputs: { out: { path: outOf(NEW, "hadolint-2.15.1") } } });
+      }
+      if (url.endsWith("/build/6")) {
+        return Response.json({
+          buildstatus: 0,
+          buildoutputs: { out: { path: outOf(OLD, "hadolint-2.15.1") } },
+          jobsetevals: [99],
+        });
+      }
+      if (url.endsWith("/eval/99")) return Response.json({ jobsetevalinputs: { nixpkgs: { revision: HASH(1) } } });
+      return new Response(null, { status: 404 });
+    };
+    const deps = { fetch: fetchImpl, sleep: async () => {}, now: () => Date.now(), warn: () => {} };
+    const c = new BuildChecker(
+      new HttpService({ name: "cache", minIntervalMs: 0, maxAttempts: 1 }, deps),
+      new HttpService({ name: "hydra", minIntervalMs: 0, maxAttempts: 1 }, deps),
+      null,
+      Date.now,
+      Infinity,
+    );
+    const variant = () =>
+      rows<{ commit_seq: number; store_hash: string; path: string; failed: boolean; checked: boolean }>(
+        `SELECT commit_seq, store_hash, outputs->0->>'path' AS path,
+                build_failed_at IS NOT NULL AS failed, build_checked_at IS NOT NULL AS checked
+         FROM variants`,
+      );
+
+    const stats = await run(c);
+    expect(stats).toMatchObject({ repaired: 1, marked: 0, written: 1 });
+    expect(await variant()).toEqual([
+      { commit_seq: 1, store_hash: OLD, path: outOf(OLD, "hadolint-2.15.1"), failed: false, checked: true },
+    ]);
+
+    // Day 3: nixpkgs still has the broken derivation. The import sees no
+    // change, so the repair stands.
+    await importDay(3, { hadolint: { version: "2.15.1", storeHash: NEW } });
+    expect((await variant())[0]).toMatchObject({ commit_seq: 1, store_hash: OLD, checked: true });
+
+    // Day 4: nixpkgs fixes it (a new store path). The import takes it, and
+    // it goes back on the queue to be checked.
+    await importDay(4, { hadolint: { version: "2.15.1", storeHash: "f".repeat(32) } });
+    expect(await variant()).toEqual([
+      { commit_seq: 4, store_hash: "f".repeat(32), path: outOf("f".repeat(32), "hadolint-2.15.1"), failed: false, checked: false },
+    ]);
+  });
+
   test("only commits imported inside the window are checked", async () => {
     await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO } });
     await db.exec(`UPDATE commits SET imported_at = now() - interval '30 days'`);
