@@ -397,6 +397,24 @@ describe("latest: the highest version still present in nixpkgs (#44)", () => {
     expect((await resolve({ name: "doomed", version: ">=1" }))[0]?.version).toBe("2.0.0");
   });
 
+  test("a range finds a failed only-match past many older healthy versions", async () => {
+    // semverBounds narrows by major only, so the candidate query returns
+    // every 1.x row; 300 healthy versions x 4 systems overflow its limit.
+    // Ordering those rows failed-last would push the one real match out.
+    await seedPackage(t.db, {
+      name: "crowded",
+      versions: [
+        ...Array.from({ length: 300 }, (_, i) => ({ version: `1.${i}.0`, lastSeq: 2 })),
+        { version: "1.300.0", commitSeq: 3, buildFailed: true as const },
+      ],
+    });
+
+    const [r] = await resolve({ name: "crowded", version: ">=1.300.0" });
+    expect(r?.version).toBe("1.300.0");
+    expect(r?.buildFailed).toBe(true);
+    expect((await resolve({ name: "crowded", version: "^1" }))[0]?.version).toBe("1.299.0");
+  });
+
   test("a version constraint still picks the highest match, present or not", async () => {
     // `go@1.22` must keep resolving to 1.22.12 after nixpkgs drops the
     // series: the constraint names the release line, so presence is moot.

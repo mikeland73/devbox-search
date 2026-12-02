@@ -224,7 +224,7 @@ describe("package page", () => {
     });
     expect(page).toContain('class="warn"');
     expect(page).toContain("on every system it exists on");
-    expect(page).toContain("no other version matches <code>python@3.11.16</code>");
+    expect(page).toContain("every version matching <code>python@3.11.16</code> failed to build");
   });
 
   test("says a commit varies when the systems last changed at different ones", () => {

@@ -424,14 +424,20 @@ async function pickConstrainedVersionId(
       patch: versions.semverPatch,
       pre: versions.semverPre,
       sortKey: versions.sortKey,
+      failed,
     })
     .from(variants)
     .innerJoin(versions, eq(versions.id, variants.versionId))
     .innerJoin(packages, eq(packages.id, versions.packageId))
     .where(and(...scope, isNotNull(versions.semverMajor), semverBounds(constraint)))
-    .orderBy(asc(failed), desc(versions.sortKey))
+    // Newest first, not failed-first: semverBounds only narrows by major, so
+    // putting healthy rows first could let older non-matching versions fill
+    // the limit and hide a failed version that is the only match. The
+    // preference is applied below, among the rows that satisfy the range.
+    .orderBy(desc(versions.sortKey))
     .limit(1000);
 
+  let firstFailed: number | undefined;
   for (const c of candidates) {
     if (
       satisfies(constraint, {
@@ -441,9 +447,11 @@ async function pickConstrainedVersionId(
         prerelease: c.pre ?? "",
       })
     ) {
-      return c.id;
+      if (!c.failed) return c.id;
+      firstFailed ??= c.id;
     }
   }
+  if (firstFailed !== undefined) return firstFailed;
 
   // A constraint like "3" should still resolve for packages whose versions
   // aren't strict semver (e.g. "3.1.1w"), so fall back to prefix matching.

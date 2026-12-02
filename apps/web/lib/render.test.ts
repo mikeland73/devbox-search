@@ -209,6 +209,22 @@ describe("renderV2Pkg", () => {
     expect(wholly.releases[0]!.broken).toBe(true);
   });
 
+  test("a build failure on any attribute path flags the system it is on", () => {
+    // Only the first attribute path per system becomes a platform, but
+    // resolution skips the version if any of them failed, so the flag must too.
+    const rendered = renderV2Pkg([
+      pkg({ system: "x86_64-linux", attrPath: "python311" }),
+      pkg({ system: "x86_64-linux", attrPath: "python3", buildFailed: true }),
+      pkg({ system: "aarch64-linux" }),
+    ]);
+    const release = rendered.releases[0]!;
+    expect(release.platforms.map((p) => [p.system, p.attribute_path, p.build_failed])).toEqual([
+      ["x86_64-linux", "python311", true],
+      ["aarch64-linux", "python311", false],
+    ]);
+    expect(release.build_failed).toBe(true);
+  });
+
   test("carries the version's prerelease flag onto the release", () => {
     const rendered = renderV2Pkg([pkg({ version: "3.14.0rc1", prerelease: true })]);
     expect(rendered.releases[0]!.prerelease).toBe(true);

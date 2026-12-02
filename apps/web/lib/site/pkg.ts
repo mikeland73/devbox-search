@@ -144,13 +144,13 @@ function renderResolve(pkg: V2Pkg, constraint: string, resolved: V2Resolve | nul
 
 /**
  * A warning when the answer itself failed to build somewhere. Resolution
- * only lands on such a version when nothing else matches the constraint
- * (an exact pin, or every match failed), so it says so.
+ * only lands on such a version when every version matching the constraint
+ * failed (an exact pin, or a range whose matches all failed), so it says so.
  */
 function resolvedFailedNote(pkg: V2Pkg, constraint: string, resolved: V2Resolve): string {
   const release = pkg.releases.find((r) => r.version === resolved.version);
   if (release === undefined || !release.build_failed) return "";
-  return `<p class="warn">${buildFailedNote(release)} It is resolved anyway because no other version matches <code>${esc(pkg.name)}@${esc(constraint)}</code>.</p>`;
+  return `<p class="warn">${buildFailedNote(release)} It is resolved anyway because every version matching <code>${esc(pkg.name)}@${esc(constraint)}</code> failed to build.</p>`;
 }
 
 const INDICATOR = ["aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux"];
@@ -173,7 +173,7 @@ function renderReleases(pkg: V2Pkg, resolved: V2Resolve | null): string {
   </tbody>
 </table>
 </div>
-<p class="legend">Prereleases are listed but <code>latest</code> never picks one. A <span class="badge broken">build failed</span> version failed on nixpkgs’ Hydra and isn’t in the binary cache; <code>latest</code> and version ranges skip it unless it is the only match. “varies” means each system last changed at a different nixpkgs commit — the release page lists them.</p>`;
+<p class="legend">Prereleases are listed but <code>latest</code> never picks one. A <span class="badge broken">build failed</span> version failed on nixpkgs’ Hydra and isn’t in the binary cache; <code>latest</code> and version ranges prefer a matching version that built, and pick it only when every match failed. “varies” means each system last changed at a different nixpkgs commit — the release page lists them.</p>`;
 }
 
 function renderReleaseRow(name: string, r: V2Release, resolved: V2Resolve | null): string {

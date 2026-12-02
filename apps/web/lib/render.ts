@@ -214,6 +214,9 @@ export function renderV2Pkg(pkgs: ResultPackage[]): V2Pkg {
   const releases: V2Release[] = group(pkgs, byVersion).map((groupPkgs) => {
     const platforms: V2Platform[] = [];
     let lastUpdated = new Date(0);
+    // Failures count from every attribute path on a system, not just the one
+    // shown, because hasBuildFailure (search.ts) skips the version on any.
+    const failedOn = new Set(groupPkgs.filter((p) => p.buildFailed).map((p) => p.system));
     for (const pkg of groupPkgs) {
       const { arch, os } = archOs(pkg.system);
       // More than one package per system is possible when a package has
@@ -229,7 +232,7 @@ export function renderV2Pkg(pkgs: ResultPackage[]): V2Pkg {
         date: rfc3339(pkg.lastUpdated),
         outputs: pkg.outputs.map(renderOutput),
         broken: pkg.broken,
-        build_failed: pkg.buildFailed,
+        build_failed: failedOn.has(pkg.system),
         insecure: pkg.insecure,
       });
     }
