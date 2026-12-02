@@ -77,8 +77,15 @@ export async function singleHashAcrossSystems(pkgs: ResultPackage[]): Promise<Re
   // response names carried this version, as intervals. Only that attribute
   // path counts: the rev is emitted next to it, so it must exist there.
   const perSystem = new Map<string, Array<{ lo: number; hi: number }>>();
+  //
+  // A variant the build checker repaired is pinned to an earlier commit
+  // whose build worked; its presence ranges still run through the newer
+  // commits whose build failed. It keeps its own commit, as a seeded system
+  // does, instead of being moved forward onto a broken rebuild.
   for (const row of ranges) {
-    if (bySystem.get(row.system)?.attrPath !== row.attr_path) continue;
+    const emitted = bySystem.get(row.system);
+    if (emitted?.attrPath !== row.attr_path) continue;
+    if (emitted.outputs[0]?.repaired === true) continue;
     const hi = row.last_seq ?? row.head_seq;
     if (hi === null) continue;
     const list = perSystem.get(row.system) ?? [];

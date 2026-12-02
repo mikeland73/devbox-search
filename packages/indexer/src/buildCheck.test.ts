@@ -353,7 +353,7 @@ describe("findRepair", () => {
       commitSeq: 3,
       commitHash: OLD_REV,
       storeHash: GOOD_HASH,
-      outputs: [{ name: "out", path: GOOD, default: true }],
+      outputs: [{ name: "out", path: GOOD, default: true, repaired: true }],
       buildId: 200,
     });
     expect(h.calls.filter((u) => u.includes("/eval/"))).toEqual([
@@ -411,8 +411,8 @@ describe("findRepair", () => {
       new Map([[OLD_REV, 3]]),
     );
     expect(repair?.outputs).toEqual([
-      { name: "bin", path: BIN, default: true },
-      { name: "man", path: MAN, default: false },
+      { name: "bin", path: BIN, default: true, repaired: true },
+      { name: "man", path: MAN, default: false, repaired: true },
     ]);
   });
 

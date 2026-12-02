@@ -1213,8 +1213,9 @@ describe("build status (check-builds)", () => {
       Infinity,
     );
     const variant = () =>
-      rows<{ commit_seq: number; store_hash: string; path: string; failed: boolean; checked: boolean }>(
+      rows<{ commit_seq: number; store_hash: string; path: string; repaired: boolean; failed: boolean; checked: boolean }>(
         `SELECT commit_seq, store_hash, outputs->0->>'path' AS path,
+                coalesce((outputs->0->>'repaired')::boolean, false) AS repaired,
                 build_failed_at IS NOT NULL AS failed, build_checked_at IS NOT NULL AS checked
          FROM variants`,
       );
@@ -1222,19 +1223,19 @@ describe("build status (check-builds)", () => {
     const stats = await run(c);
     expect(stats).toMatchObject({ repaired: 1, marked: 0, written: 1 });
     expect(await variant()).toEqual([
-      { commit_seq: 1, store_hash: OLD, path: outOf(OLD, "hadolint-2.15.1"), failed: false, checked: true },
+      { commit_seq: 1, store_hash: OLD, path: outOf(OLD, "hadolint-2.15.1"), repaired: true, failed: false, checked: true },
     ]);
 
     // Day 3: nixpkgs still has the broken derivation. The import sees no
     // change, so the repair stands.
     await importDay(3, { hadolint: { version: "2.15.1", storeHash: NEW } });
-    expect((await variant())[0]).toMatchObject({ commit_seq: 1, store_hash: OLD, checked: true });
+    expect((await variant())[0]).toMatchObject({ commit_seq: 1, store_hash: OLD, repaired: true, checked: true });
 
     // Day 4: nixpkgs fixes it (a new store path). The import takes it, and
     // it goes back on the queue to be checked.
     await importDay(4, { hadolint: { version: "2.15.1", storeHash: "f".repeat(32) } });
     expect(await variant()).toEqual([
-      { commit_seq: 4, store_hash: "f".repeat(32), path: outOf("f".repeat(32), "hadolint-2.15.1"), failed: false, checked: false },
+      { commit_seq: 4, store_hash: "f".repeat(32), path: outOf("f".repeat(32), "hadolint-2.15.1"), repaired: false, failed: false, checked: false },
     ]);
   });
 

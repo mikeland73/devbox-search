@@ -74,6 +74,11 @@ export interface FixtureVersion {
    * compact DB had no history). `lastSeq` is ignored.
    */
   seeded?: boolean;
+  /**
+   * Model a variant the build checker repaired: its outputs carry
+   * `repaired: true`, as REPAIR_VARIANTS writes them.
+   */
+  repaired?: boolean;
   broken?: boolean;
   /**
    * Systems on which Hydra failed to build this version (build_failed_at is
@@ -188,7 +193,14 @@ export async function seedPackage(db: SearchDb, fixture: FixturePackage): Promis
           v.buildFailed === true || (Array.isArray(v.buildFailed) && v.buildFailed.includes(system))
             ? new Date(Date.UTC(2026, 0, 1))
             : null,
-        outputs: [{ name: "out", path: `/nix/store/${sha256Hex(ident).slice(0, 32)}-${ident}`, default: true }],
+        outputs: [
+          {
+            name: "out",
+            path: `/nix/store/${sha256Hex(ident).slice(0, 32)}-${ident}`,
+            default: true,
+            ...(v.repaired ? { repaired: true } : {}),
+          },
+        ],
         contentHash: sha256Hex(ident),
       }).returning({ id: variants.id });
       const commitSeq = v.commitSeq ?? 1;

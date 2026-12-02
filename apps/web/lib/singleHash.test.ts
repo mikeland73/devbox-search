@@ -87,6 +87,26 @@ describe("singleHashAcrossSystems", () => {
     });
   });
 
+  // The build checker pointed x86_64-linux back at commit 1, where Hydra
+  // built this version; its presence range still runs to commit 3, whose
+  // build failed. It keeps its pin and the other systems unify without it.
+  test("a repaired system keeps its pinned commit and is left out of the unification", async () => {
+    await seedCommitSystems(t.db, { "x86_64-linux": 3, "aarch64-linux": 3, "aarch64-darwin": 3 });
+    await seedPackage(t.db, {
+      name: "go",
+      versions: [
+        { version: "1.23.0", commitSeq: 1, repaired: true, systems: ["x86_64-linux"] },
+        { version: "1.23.0", commitSeq: 2, systems: ["aarch64-linux", "aarch64-darwin"] },
+      ],
+    });
+
+    expect(await revs("go")).toEqual({
+      "x86_64-linux": hashOf(1),
+      "aarch64-linux": hashOf(3),
+      "aarch64-darwin": hashOf(3),
+    });
+  });
+
   test("nothing changes when fewer than two systems have live ranges", async () => {
     await seedCommitSystems(t.db, { "x86_64-linux": 3, "x86_64-darwin": 1 });
     await seedPackage(t.db, {

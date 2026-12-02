@@ -387,6 +387,14 @@ export interface VariantOutput {
   name: string;
   path: string;
   default: boolean;
+  /**
+   * Set on every output of a variant the build checker repaired: its
+   * commit_seq is pinned to an earlier commit than its presence ranges
+   * suggest, so the web resolver must not move it to a newer shared commit
+   * (apps/web/lib/singleHash.ts). The next import that changes the variant
+   * rewrites outputs and drops the marker with the pin.
+   */
+  repaired?: boolean;
 }
 
 /**
@@ -638,7 +646,11 @@ export class BuildChecker {
       // Same outputs, each with a path, none of them the failed one.
       const built = detail.buildoutputs ?? {};
       if (Object.keys(built).length !== row.outputs.length) continue;
-      const outputs = row.outputs.map((o) => ({ ...o, path: built[o.name]?.path }));
+      const outputs = row.outputs.map((o): Omit<VariantOutput, "path"> & { path: unknown } => ({
+        ...o,
+        path: built[o.name]?.path,
+        repaired: true,
+      }));
       if (!outputs.every((o): o is VariantOutput => typeof o.path === "string" && o.path.startsWith("/nix/store/"))) {
         continue;
       }
