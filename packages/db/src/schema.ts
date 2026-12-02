@@ -228,6 +228,27 @@ export const variants = pgTable(
       .notNull()
       .default([]),
     contentHash: char("content_hash", { length: 64 }).notNull(),
+    /**
+     * Whether Hydra failed to build this variant's store path, which is not
+     * something an eval can see: nixpkgs only knows `meta.broken`. Set by
+     * `cli.js check-builds` (indexer buildCheck.ts) only on positive
+     * evidence: the path is missing from cache.nixos.org AND Hydra has a
+     * finished build of exactly that output path whose status is "failed" or
+     * "dependency failed". Anything less certain (an unfree package Hydra
+     * never builds, a Hydra error, a build Hydra has not finished) leaves it
+     * null, so a lookup problem can only miss a failure, never invent one.
+     *
+     * Neither column is part of content_hash: they describe a store path,
+     * not the eval. The import clears both when it writes a new store path,
+     * since the old verdict was about a different derivation.
+     */
+    buildFailedAt: timestamp("build_failed_at", { withTimezone: true }),
+    /**
+     * When check-builds last reached a verdict for this store path; null
+     * means it has not (never looked, or every lookup so far was
+     * inconclusive), so the row is retried on the next run.
+     */
+    buildCheckedAt: timestamp("build_checked_at", { withTimezone: true }),
   },
   (t) => [
     check("variants_store_hash_nonempty", sql`${t.storeHash} <> ''`),
@@ -237,6 +258,18 @@ export const variants = pgTable(
     // No standalone version_id index: variants_identity_key leads with
     // version_id, so it already serves version_id equality lookups and the
     // ON DELETE CASCADE from versions.
+    //
+    // check-builds' work queue: rows with no verdict yet, newest content
+    // first. Partial, so it shrinks as rows are checked; every import adds
+    // only the variants it changed.
+    index("variants_build_unchecked_idx")
+      .on(t.commitSeq.desc(), t.id)
+      .where(sql`${t.buildCheckedAt} IS NULL`),
+    // The few rows marked failed, which check-builds re-checks so that a
+    // build Hydra later fixes is unmarked.
+    index("variants_build_failed_idx")
+      .on(t.buildFailedAt)
+      .where(sql`${t.buildFailedAt} IS NOT NULL`),
   ],
 );
 

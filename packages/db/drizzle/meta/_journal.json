@@ -71,6 +71,13 @@
       "when": 1796113925553,
       "tag": "0009_prerelease_bare_letters",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796237563203,
+      "tag": "0010_variants_build_status",
+      "breakpoints": true
     }
   ]
 }

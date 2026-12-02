@@ -206,6 +206,16 @@ export const CHANGED_VARIANTS = `
 `;
 
 /**
+ * The SET clauses every variants upsert ends with. check-builds' verdict
+ * (build_failed_at / build_checked_at) is about one store path, so a new
+ * store path drops it and the row goes back on check-builds' queue; the
+ * same store path keeps it. In ON CONFLICT DO UPDATE, `variants.*` is the
+ * row as it was before this statement.
+ */
+const RESET_BUILD_STATUS = `    build_failed_at = CASE WHEN variants.store_hash = EXCLUDED.store_hash THEN variants.build_failed_at END,
+    build_checked_at = CASE WHEN variants.store_hash = EXCLUDED.store_hash THEN variants.build_checked_at END`;
+
+/**
  * $1 system, $2 commit seq. commit_seq is the commit of the last CONTENT
  * change, which is what the API reports as commit_hash/last_updated.
  */
@@ -232,7 +242,8 @@ export const UPSERT_VARIANTS = `
     broken = EXCLUDED.broken,
     insecure = EXCLUDED.insecure,
     outputs = EXCLUDED.outputs,
-    content_hash = EXCLUDED.content_hash
+    content_hash = EXCLUDED.content_hash,
+${RESET_BUILD_STATUS}
 `;
 
 /**
@@ -467,7 +478,8 @@ export const INSERT_BACKFILL_VARIANTS = `
     broken = EXCLUDED.broken,
     insecure = EXCLUDED.insecure,
     outputs = EXCLUDED.outputs,
-    content_hash = EXCLUDED.content_hash
+    content_hash = EXCLUDED.content_hash,
+${RESET_BUILD_STATUS}
   WHERE variants.commit_seq < EXCLUDED.commit_seq
      OR (variants.content_hash = EXCLUDED.content_hash AND EXCLUDED.commit_seq < variants.commit_seq)
 `;
