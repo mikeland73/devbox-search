@@ -25,6 +25,7 @@ const platform = (system: string, over: Partial<V2Release["platforms"][number]> 
   date: "2026-09-13T01:58:51Z",
   outputs: [{ name: "out", path: `/nix/store/abc-python-${system}`, default: true }],
   broken: false,
+  build_failed: false,
   insecure: false,
   ...over,
 });
@@ -37,6 +38,7 @@ const release = (over: Partial<V2Release> = {}): V2Release => ({
   outputs_summary: "out, debug (Linux only)",
   prerelease: false,
   broken: false,
+  build_failed: false,
   insecure: false,
   ...over,
 });
@@ -184,6 +186,47 @@ describe("package page", () => {
     expect(page).toContain('<span class="badge broken">insecure</span>');
   });
 
+  test("badges a release that failed to build, naming the systems when only some did", () => {
+    const everywhere = release({
+      version: "3.12.0",
+      platforms: [platform("aarch64-darwin", { build_failed: true }), platform("x86_64-linux", { build_failed: true })],
+      build_failed: true,
+    });
+    const darwinOnly = release({
+      version: "3.11.17",
+      platforms: [platform("aarch64-darwin", { build_failed: true }), platform("x86_64-linux")],
+      build_failed: true,
+    });
+    const page = renderPkgPage({
+      pkg: pkg({ releases: [everywhere, darwinOnly, release()] }),
+      constraint: "latest",
+      resolved: resolved(),
+      now: NOW,
+      origin: ORIGIN,
+    });
+    expect(page).toMatch(/<span class="badge broken" title="[^"]*">build failed<\/span>/);
+    expect(page).toContain(">build failed: aarch64-darwin</span>");
+    // The resolved release built, so the panel carries no warning.
+    expect(page).not.toContain('class="warn"');
+  });
+
+  test("warns when the answer itself failed to build because nothing else matched", () => {
+    const failed = release({
+      platforms: [platform("aarch64-darwin", { build_failed: true }), platform("x86_64-linux", { build_failed: true })],
+      build_failed: true,
+    });
+    const page = renderPkgPage({
+      pkg: pkg({ releases: [failed] }),
+      constraint: "3.11.16",
+      resolved: resolved(),
+      now: NOW,
+      origin: ORIGIN,
+    });
+    expect(page).toContain('class="warn"');
+    expect(page).toContain("on every system it exists on");
+    expect(page).toContain("no other version matches <code>python@3.11.16</code>");
+  });
+
   test("says a commit varies when the systems last changed at different ones", () => {
     const mixed = release({
       platforms: [platform("aarch64-darwin"), platform("x86_64-linux", { commit_hash: "c".repeat(40) })],
@@ -276,6 +319,25 @@ describe("release page", () => {
     });
     expect(page).toContain("/nix/store/abc-python-x86_64-linux");
     expect(page.match(/badge broken/g)?.length).toBeGreaterThanOrEqual(2); // heading + row
+  });
+
+  test("flags the systems Hydra failed to build, with a warning above the pins", () => {
+    const failed = release({
+      platforms: [platform("aarch64-darwin", { build_failed: true }), platform("x86_64-linux")],
+      build_failed: true,
+    });
+    const page = renderReleasePage({
+      pkg: pkg({ releases: [failed] }),
+      release: failed,
+      newer: undefined,
+      older: undefined,
+      origin: ORIGIN,
+    });
+    expect(page).toContain(">build failed: aarch64-darwin</span>"); // heading
+    expect(page).toContain('class="warn"');
+    expect(page).toContain("on <code>aarch64-darwin</code>");
+    // One per-system flag, on the darwin row only.
+    expect(page.match(/title="Hydra failed to build this store path[^"]*">build failed</g)?.length).toBe(1);
   });
 });
 

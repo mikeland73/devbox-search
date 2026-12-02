@@ -18,6 +18,8 @@
  *   #1 dot-boundary version matching (a partial version is a range, not a raw
  *      string prefix) plus npm-style range constraints in the same parameter;
  *   #3 prefer non-broken versions at `latest`;
+ *   #3b prefer versions Hydra did not fail to build, at `latest` and for
+ *       ranges (see hasBuildFailure);
  *   #5 LIKE wildcards in user input are escaped.
  */
 
@@ -68,6 +70,8 @@ export interface ResultPackage {
   homepage: string;
   license: string;
   broken: boolean;
+  /** Hydra failed to build this exact store path (variants.build_failed_at). */
+  buildFailed: boolean;
   insecure: boolean;
   prerelease: boolean;
   platforms: string[];
@@ -181,6 +185,9 @@ function lastSeen(variantId: SQL): SQL<number> {
  *
  *   1. a version with a non-broken variant in scope (sanctioned change #3,
  *      the two-pass lookup the old service did, as one ordering);
+ *   1b. a version with no variant in scope that Hydra failed to build
+ *      (hasBuildFailure), so `latest` steps back to the newest version
+ *      that builds rather than one devbox can't install;
  *   2. the version most recently present — every version still in the newest
  *      import ties here, and a version nixpkgs dropped (or renamed the
  *      attribute of) loses to any that is still there;
@@ -196,9 +203,34 @@ export function latestOrder(system: string | undefined): SQL[] {
   const scoped = system !== undefined && system !== "" ? sql` AND b.system = ${system}` : sql``;
   return [
     desc(sql`EXISTS (SELECT 1 FROM ${variants} b WHERE b.version_id = ${versions.id} AND NOT b.broken${scoped})`),
+    asc(hasBuildFailure(system)),
     desc(lastSeen(sql`${variants.id}`)),
     desc(versions.sortKey),
   ];
+}
+
+/**
+ * Whether Hydra failed to build any of this version's variants in scope (on
+ * `system`, or on any system when none is asked for). check-builds sets
+ * build_failed_at only on evidence: the exact store path is missing from the
+ * binary cache and Hydra's build of it failed. Such a variant can't be
+ * substituted, so devbox would build it from source and hit the same error
+ * (#120).
+ *
+ * Resolution orders by this ascending, ahead of presence and version: a
+ * version that built everywhere wins over a newer one that failed anywhere,
+ * because devbox picks one version for every system and the failed system
+ * would get a build that fails. A failed version is still picked when
+ * nothing else matches (an exact pin, or a package with no other version):
+ * this is a preference, never a filter. Served by variants_identity_key
+ * (version_id leads), a handful of rows per version.
+ */
+function hasBuildFailure(system: string | undefined): SQL<boolean> {
+  const scoped = system !== undefined && system !== "" ? sql` AND f.system = ${system}` : sql``;
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${variants} f
+    WHERE f.version_id = ${versions.id} AND f.build_failed_at IS NOT NULL${scoped}
+  )`;
 }
 
 /** The column list every searcher selects, joined into a ResultPackage. */
@@ -224,6 +256,7 @@ const resultColumns = {
   homepage: meta.homepage,
   license: meta.license,
   broken: variants.broken,
+  buildFailed: sql<boolean>`(${variants.buildFailedAt} IS NOT NULL)`,
   insecure: variants.insecure,
   prerelease: versions.prerelease,
   platforms: meta.platforms,
@@ -307,7 +340,7 @@ export async function searchByNameVersion(q: SearchQuery): Promise<ResultPackage
   if (version === "latest") {
     versionId = await pickLatestVersionId(scope, q.system);
   } else {
-    versionId = await pickConstrainedVersionId(term, version, scope);
+    versionId = await pickConstrainedVersionId(term, version, scope, q.system);
   }
   if (versionId === undefined) return [];
 
@@ -343,7 +376,12 @@ async function pickConstrainedVersionId(
   term: string,
   version: string,
   scope: SQL[],
+  system: string | undefined,
 ): Promise<number | undefined> {
+  // Among the versions that match, one Hydra built everywhere in scope wins
+  // over a newer one it failed to build (hasBuildFailure); the newest
+  // matching version is still the answer when every match failed.
+  const failed = hasBuildFailure(system);
   const constraint = parseConstraint(version);
 
   // Non-semver input (dates, "1.1.1w", ...) can't be evaluated with the
@@ -369,7 +407,7 @@ async function pickConstrainedVersionId(
           ),
         ),
       )
-      .orderBy(desc(versions.sortKey))
+      .orderBy(asc(failed), desc(versions.sortKey))
       .limit(1);
     return rows[0]?.id;
   }
@@ -391,7 +429,7 @@ async function pickConstrainedVersionId(
     .innerJoin(versions, eq(versions.id, variants.versionId))
     .innerJoin(packages, eq(packages.id, versions.packageId))
     .where(and(...scope, isNotNull(versions.semverMajor), semverBounds(constraint)))
-    .orderBy(desc(versions.sortKey))
+    .orderBy(asc(failed), desc(versions.sortKey))
     .limit(1000);
 
   for (const c of candidates) {
@@ -409,13 +447,14 @@ async function pickConstrainedVersionId(
 
   // A constraint like "3" should still resolve for packages whose versions
   // aren't strict semver (e.g. "3.1.1w"), so fall back to prefix matching.
-  return pickConstrainedVersionIdFallback(term, version, scope);
+  return pickConstrainedVersionIdFallback(term, version, scope, failed);
 }
 
 async function pickConstrainedVersionIdFallback(
   _term: string,
   version: string,
   scope: SQL[],
+  failed: SQL<boolean>,
 ): Promise<number | undefined> {
   const escaped = escapeLike(version);
   const rows = await db()
@@ -433,7 +472,7 @@ async function pickConstrainedVersionIdFallback(
         ),
       ),
     )
-    .orderBy(desc(versions.sortKey))
+    .orderBy(asc(failed), desc(versions.sortKey))
     .limit(1);
   return rows[0]?.id;
 }

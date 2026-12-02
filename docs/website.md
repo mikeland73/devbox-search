@@ -66,6 +66,7 @@ unchanged, in both versions).
 | `V2SearchResult` | `version` (the latest), `attribute_path`, `systems: string[]` | Results page shows what you'd get without a click |
 | `V2Release` | `prerelease: bool`, `broken: bool`, `insecure: bool` | Explain why `latest` skipped a version; warn before someone pins it |
 | `V2Platform` | `broken: bool`, `insecure: bool` | The grain the flags actually have: which systems are affected |
+| `V2Release`, `V2Platform` | `build_failed: bool` | Hydra failed to build the exact store path (check-builds); the release flag is set when *any* platform failed, since resolution skips such a version |
 | `V2Pkg` | `description` (meta.longDescription), `attribute_paths: string[]` | Package page header; the sidebar's "also known as" |
 
 These are the only schema changes the site needed; everything else is

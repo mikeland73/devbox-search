@@ -33,6 +33,7 @@ function pkg(overrides: Partial<ResultPackage> = {}): ResultPackage {
     homepage: "https://www.python.org",
     license: "PSF-2.0",
     broken: false,
+    buildFailed: false,
     insecure: false,
     prerelease: false,
     platforms: ["aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux", "riscv64-linux"],

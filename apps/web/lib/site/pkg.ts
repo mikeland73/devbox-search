@@ -12,6 +12,7 @@ import type { V2Pkg, V2Release, V2Resolve } from "../render";
 import { ago, day, esc, systemCells, systemHeaders } from "./format";
 import { command, commitLink, page } from "./layout";
 import { pkgJson, releasePath, resolveJson } from "./links";
+import { buildFailedBadge, buildFailedNote } from "./buildFailed";
 
 export interface PkgPageInput {
   pkg: V2Pkg;
@@ -134,10 +135,22 @@ function renderResolve(pkg: V2Pkg, constraint: string, resolved: V2Resolve | nul
     <span class="k">rev</span><span class="v">${revLine}</span>
     <span class="k">systems</span><span class="v systems">${cells}</span>
   </div>
+  ${resolvedFailedNote(pkg, constraint, resolved)}
   ${command(`devbox add ${pkg.name}@${resolved.version}`)}
   ${installs}
   <p class="legend" style="margin-bottom:0">JSON: <a class="mono" href="${esc(resolveJson(pkg.name, constraint))}">${esc(resolveJson(pkg.name, constraint))}</a></p>
 </div>`;
+}
+
+/**
+ * A warning when the answer itself failed to build somewhere. Resolution
+ * only lands on such a version when nothing else matches the constraint
+ * (an exact pin, or every match failed), so it says so.
+ */
+function resolvedFailedNote(pkg: V2Pkg, constraint: string, resolved: V2Resolve): string {
+  const release = pkg.releases.find((r) => r.version === resolved.version);
+  if (release === undefined || !release.build_failed) return "";
+  return `<p class="warn">${buildFailedNote(release)} It is resolved anyway because no other version matches <code>${esc(pkg.name)}@${esc(constraint)}</code>.</p>`;
 }
 
 const INDICATOR = ["aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux"];
@@ -160,7 +173,7 @@ function renderReleases(pkg: V2Pkg, resolved: V2Resolve | null): string {
   </tbody>
 </table>
 </div>
-<p class="legend">Prereleases are listed but <code>latest</code> never picks one. “varies” means each system last changed at a different nixpkgs commit — the release page lists them.</p>`;
+<p class="legend">Prereleases are listed but <code>latest</code> never picks one. A <span class="badge broken">build failed</span> version failed on nixpkgs’ Hydra and isn’t in the binary cache; <code>latest</code> and version ranges skip it unless it is the only match. “varies” means each system last changed at a different nixpkgs commit — the release page lists them.</p>`;
 }
 
 function renderReleaseRow(name: string, r: V2Release, resolved: V2Resolve | null): string {
@@ -170,6 +183,8 @@ function renderReleaseRow(name: string, r: V2Release, resolved: V2Resolve | null
   }
   if (r.prerelease) badges.push(`<span class="badge pre">pre</span>`);
   if (r.broken) badges.push(`<span class="badge broken">broken</span>`);
+  const failed = buildFailedBadge(r);
+  if (failed !== "") badges.push(failed);
   if (r.insecure) badges.push(`<span class="badge broken">insecure</span>`);
 
   const attrs = [...new Set(r.platforms.map((p) => p.attribute_path))];

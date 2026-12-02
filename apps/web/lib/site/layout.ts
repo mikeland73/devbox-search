@@ -238,6 +238,7 @@ table.kv { max-width: 24rem; }
 .badge.latest { color: var(--accent); background: var(--accent-bg); }
 .badge.pre { color: var(--behind); background: var(--behind-bg); }
 .badge.broken { color: var(--danger); background: var(--danger-bg); }
+.warn { color: var(--danger); background: var(--danger-bg); padding: .5rem .75rem; border-radius: 6px; margin: .5rem 0; }
 .badge.good { color: var(--good); background: var(--good-bg); margin-left: 0; }
 .badge.behind { color: var(--behind); background: var(--behind-bg); margin-left: 0; }
 .chip {

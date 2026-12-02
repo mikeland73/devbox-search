@@ -124,6 +124,7 @@ export interface V2Platform {
   date: string;
   outputs: V2Output[];
   broken: boolean;
+  build_failed: boolean;
   insecure: boolean;
 }
 
@@ -135,6 +136,7 @@ export interface V2Release {
   outputs_summary: string;
   prerelease: boolean;
   broken: boolean;
+  build_failed: boolean;
   insecure: boolean;
 }
 
@@ -227,6 +229,7 @@ export function renderV2Pkg(pkgs: ResultPackage[]): V2Pkg {
         date: rfc3339(pkg.lastUpdated),
         outputs: pkg.outputs.map(renderOutput),
         broken: pkg.broken,
+        build_failed: pkg.buildFailed,
         insecure: pkg.insecure,
       });
     }
@@ -242,6 +245,11 @@ export function renderV2Pkg(pkgs: ResultPackage[]): V2Pkg {
       // version that still builds on some system is not a broken release;
       // which systems those are is in `platforms`.
       broken: groupPkgs.every((p) => p.broken),
+      // Unlike `broken`, any one system is enough: resolution picks one
+      // version for every system, so it skips a version that failed to
+      // build anywhere (search.ts, hasBuildFailure). Same rows as
+      // `platforms`: the first attribute path per system.
+      build_failed: platforms.some((p) => p.build_failed),
       insecure: groupPkgs.every((p) => p.insecure),
     };
   });

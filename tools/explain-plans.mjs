@@ -110,12 +110,15 @@ FROM (
 ORDER BY rank DESC, name
 LIMIT 50`;
 
-const RESULT_COLUMNS = `"packages"."name", "versions"."version", commit_hash.hash, commit_hash.committed_at, "variants"."store_hash", "variants"."store_name", "versions"."version", "variants"."meta_name", "variants"."meta_version", "variants"."attr_path", "variants"."system", "variants"."program", "meta"."summary", "meta"."description", "meta"."homepage", "meta"."license", "variants"."broken", "variants"."insecure", "meta"."platforms", "variants"."outputs"`;
+const RESULT_COLUMNS = `"packages"."name", "versions"."version", commit_hash.hash, commit_hash.committed_at, "variants"."store_hash", "variants"."store_name", "versions"."version", "variants"."meta_name", "variants"."meta_version", "variants"."attr_path", "variants"."system", "variants"."program", "meta"."summary", "meta"."description", "meta"."homepage", "meta"."license", "variants"."broken", ("variants"."build_failed_at" IS NOT NULL), "variants"."insecure", "meta"."platforms", "variants"."outputs"`;
 
 const RESULT_JOINS = `inner join "versions" on "versions"."id" = "variants"."version_id" inner join "packages" on "packages"."id" = "versions"."package_id" inner join "meta" on "meta"."id" = "variants"."meta_id" inner join commits AS commit_hash on commit_hash.seq = "variants"."commit_seq"`;
 
-/** latestOrder: non-broken first, then newest live presence, then version. */
-const LATEST_ORDER = `EXISTS (SELECT 1 FROM "variants" b WHERE b.version_id = "versions"."id" AND NOT b.broken) desc, (
+/** latestOrder: non-broken first, then no Hydra build failure, then newest live presence, then version. */
+const LATEST_ORDER = `EXISTS (SELECT 1 FROM "variants" b WHERE b.version_id = "versions"."id" AND NOT b.broken) desc, EXISTS (
+    SELECT 1 FROM "variants" f
+    WHERE f.version_id = "versions"."id" AND f.build_failed_at IS NOT NULL
+  ) asc, (
     SELECT coalesce(max(coalesce(r.last_seq, 2147483647)), 0)
     FROM "variant_ranges" r
     WHERE r.variant_id = "variants"."id" AND NOT r.seeded
