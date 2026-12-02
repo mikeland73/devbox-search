@@ -1058,6 +1058,25 @@ describe("build status (check-builds)", () => {
     expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: true }]);
   });
 
+  test("a verdict another run superseded is not counted as written", async () => {
+    await importDay(1, { hadolint: { version: "2.15.1", storeHash: HADOLINT } });
+    // Another run writes "not failed" after this run read the row.
+    const racing: BuildCheckDb = {
+      query: async <R>(sql: string, params?: unknown[]) => {
+        if (sql === WRITE_VERDICTS) {
+          await db.exec(`UPDATE variants SET build_checked_at = now() - interval '1 minute'`);
+        }
+        return db.query<R>(sql, params);
+      },
+    };
+    const stats = await run(checker({ cached: [], failed: [outOf(HADOLINT, "hadolint-2.15.1")] }), racing);
+    expect(stats.outcomes.failed).toBe(1);
+    expect(stats.marked).toBe(0);
+    expect(stats.written).toBe(0);
+    expect(stats.superseded).toBe(1);
+    expect(await status()).toEqual([{ attr_path: "hadolint", failed: false, checked: true }]);
+  });
+
   test("waits for an import holding the index lock, then writes", async () => {
     await importDay(1, { hello: { version: "2.12.1", storeHash: HELLO } });
     let busy = 2;

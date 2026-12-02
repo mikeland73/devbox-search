@@ -581,7 +581,7 @@ export const RECHECK_ROWS = `
  * (the hourly backfill and the index workflow's run can overlap, and the
  * one that asked first must not overwrite the newer answer). A skipped row
  * keeps the newer verdict. A row that stays failed keeps the time it was
- * first marked.
+ * first marked. Returns the ids actually written.
  */
 export const WRITE_VERDICTS = `
   UPDATE variants va SET
@@ -590,6 +590,7 @@ export const WRITE_VERDICTS = `
   FROM unnest($1::int[], $2::text[], $3::bool[], $4::text[]) AS d(id, store_hash, failed, checked_at)
   WHERE va.id = d.id AND va.store_hash = d.store_hash
     AND va.build_checked_at::text IS NOT DISTINCT FROM d.checked_at
+  RETURNING va.id
 `;
 
 export interface BuildCheckDb {
@@ -630,6 +631,8 @@ export interface RunStats {
   cleared: number;
   /** Rows whose verdict was written. */
   written: number;
+  /** Verdicts not written because the row changed after it was read. */
+  superseded: number;
   /** Why the run ended before running out of rows, if it did. */
   stoppedEarly: string | null;
 }
@@ -670,6 +673,7 @@ function emptyStats(): RunStats {
     marked: 0,
     cleared: 0,
     written: 0,
+    superseded: 0,
     stoppedEarly: null,
   };
 }
@@ -725,8 +729,19 @@ export async function runBuildCheck(
       stats.scanned++;
       stats.outcomes[outcome]++;
       if (!isVerdict(outcome)) return;
-      const failed = outcome === "failed";
-      verdicts.push({ row, failed });
+      verdicts.push({ row, failed: outcome === "failed" });
+    });
+    return (await write(verdicts)) && !late;
+  }
+
+  /** Counts and logs the changes a write actually made. */
+  function record(verdicts: Array<{ row: CheckRow; failed: boolean }>, writtenIds: Set<number>): void {
+    for (const { row, failed } of verdicts) {
+      if (!writtenIds.has(row.id)) {
+        stats.superseded++;
+        continue;
+      }
+      stats.written++;
       if (failed && row.buildFailedAt === null) {
         stats.marked++;
         log(`build failed: ${row.attrPath} on ${row.system} (${row.outPath})`);
@@ -735,8 +750,7 @@ export async function runBuildCheck(
         stats.cleared++;
         log(`no longer failed: ${row.attrPath} on ${row.system} (${row.outPath})`);
       }
-    });
-    return (await write(verdicts)) && !late;
+    }
   }
 
   /** False when the deadline passed while an import held the lock. */
@@ -756,14 +770,14 @@ export async function runBuildCheck(
           await sleep(options.lockRetryMs ?? 30_000);
           continue;
         }
-        await db.query(WRITE_VERDICTS, [
+        const written = await db.query<{ id: number }>(WRITE_VERDICTS, [
           verdicts.map((v) => v.row.id),
           verdicts.map((v) => v.row.storeHash),
           verdicts.map((v) => v.failed),
           verdicts.map((v) => v.row.checkedAtText),
         ]);
         await db.query("COMMIT");
-        stats.written += verdicts.length;
+        record(verdicts, new Set(written.rows.map((r) => Number(r.id))));
         return true;
       } catch (err) {
         await db.query("ROLLBACK").catch(() => undefined);
@@ -841,7 +855,8 @@ export function summarize(stats: RunStats, services: HttpService[]): string {
     `| not built yet, asked again next run | ${stats.outcomes.pending} |`,
     `| inconclusive, asked again next run | ${stats.outcomes.inconclusive} |`,
     "",
-    `Newly marked failed: ${stats.marked}. Marks cleared: ${stats.cleared}. Verdicts written: ${stats.written}.`,
+    `Newly marked failed: ${stats.marked}. Marks cleared: ${stats.cleared}. Verdicts written: ${stats.written}.` +
+      (stats.superseded > 0 ? ` Skipped (changed by another run or an import meanwhile): ${stats.superseded}.` : ""),
     "",
     "| service | requests | retries | gave up | pace at end |",
     "|---|---|---|---|---|",
