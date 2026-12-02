@@ -757,7 +757,7 @@ components:
 
     V2Release:
       type: object
-      required: [version, last_updated, platforms, platforms_summary, outputs_summary, prerelease, broken, insecure]
+      required: [version, last_updated, platforms, platforms_summary, outputs_summary, prerelease, broken, build_failed, insecure]
       properties:
         version:
           type: string
@@ -785,13 +785,21 @@ components:
             Whether `meta.broken` is set on *every* platform in `platforms`. A
             version still usable somewhere is not a broken release; the
             per-platform flags say where.
+        build_failed:
+          type: boolean
+          description: |
+            Whether Hydra failed to build this version on *any* platform in
+            `platforms` (unlike `broken`, which needs every one): devbox picks
+            one version for all systems, so `latest` and version ranges skip
+            such a version whenever another one matches. The per-platform
+            flags say which systems failed.
         insecure:
           type: boolean
           description: As `broken`, for `meta.insecure`.
 
     V2Platform:
       type: object
-      required: [arch, os, system, attribute_path, commit_hash, date, outputs, broken, insecure]
+      required: [arch, os, system, attribute_path, commit_hash, date, outputs, broken, build_failed, insecure]
       properties:
         arch:
           type: string
@@ -817,6 +825,16 @@ components:
         broken:
           type: boolean
           description: "`meta.broken` for this system."
+        build_failed:
+          type: boolean
+          description: |
+            Hydra failed to build this version on this system (the build or
+            a dependency's failed) and the store path is not in the binary
+            cache, so installing it means building from source. When the
+            version has several attribute paths on the system, this is true
+            if any of them failed, not only the one in `attribute_path`.
+            Set only on that evidence; a path Hydra never built (unfree,
+            unsupported) is not flagged.
         insecure:
           type: boolean
           description: "`meta.insecure` for this system."

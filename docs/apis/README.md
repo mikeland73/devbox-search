@@ -661,7 +661,7 @@ GET /v2/pkg?name=python
 HTTP/1.1 200
 Content-Type: application/json
 Cache-Control: public, s-maxage=3600, stale-while-revalidate=86400
-ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
+ETag: "aNNvAmdEaXFXqDH_5cTNm_eR6k0"
 
 {
   "name": "python",
@@ -693,6 +693,7 @@ ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
             }
           ],
           "broken": false,
+          "build_failed": false,
           "insecure": false
         },
         {
@@ -710,6 +711,7 @@ ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
             }
           ],
           "broken": false,
+          "build_failed": false,
           "insecure": false
         }
       ],
@@ -717,6 +719,7 @@ ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
       "outputs_summary": "",
       "prerelease": false,
       "broken": false,
+      "build_failed": false,
       "insecure": false
     },
     {
@@ -738,6 +741,7 @@ ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
             }
           ],
           "broken": false,
+          "build_failed": false,
           "insecure": false
         },
         {
@@ -755,6 +759,7 @@ ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
             }
           ],
           "broken": false,
+          "build_failed": false,
           "insecure": false
         }
       ],
@@ -762,6 +767,7 @@ ETag: "yz6g8D2t9AX9qU6O68kwgULB8mu"
       "outputs_summary": "",
       "prerelease": false,
       "broken": false,
+      "build_failed": false,
       "insecure": false
     }
   ]
@@ -1577,6 +1583,7 @@ One release of a search result.
 | `outputs_summary` | string | yes | Display string such as `out, debug (Linux only)`; empty when every output is installed by default. |
 | `prerelease` | boolean | yes | Whether the version is a prerelease (`3.14.0rc1`). `latest` picks one only when a package has no other version. |
 | `broken` | boolean | yes | Whether `meta.broken` is set on *every* platform in `platforms`. A version still usable somewhere is not a broken release; the per-platform flags say where. |
+| `build_failed` | boolean | yes | Whether Hydra failed to build this version on *any* platform in `platforms` (unlike `broken`, which needs every one): devbox picks one version for all systems, so `latest` and version ranges skip such a version whenever another one matches. The per-platform flags say which systems failed. |
 | `insecure` | boolean | yes | As `broken`, for `meta.insecure`. |
 
 ### V2Platform
@@ -1591,6 +1598,7 @@ One release of a search result.
 | `date` | string (RFC 3339) | yes |  |
 | `outputs` | array of [Output](#output) | yes |  |
 | `broken` | boolean | yes | `meta.broken` for this system. |
+| `build_failed` | boolean | yes | Hydra failed to build this version on this system (the build or a dependency's failed) and the store path is not in the binary cache, so installing it means building from source. When the version has several attribute paths on the system, this is true if any of them failed, not only the one in `attribute_path`. Set only on that evidence; a path Hydra never built (unfree, unsupported) is not flagged. |
 | `insecure` | boolean | yes | `meta.insecure` for this system. |
 
 ### V1PackageVersion

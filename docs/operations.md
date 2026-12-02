@@ -140,6 +140,15 @@ instead. Once everything is checked a run takes a minute.
   NULL` is what's left (rows from the last 3 days are the index workflow's).
   The job summary has each run's outcome counts and per-service requests.
 
+**What a mark changes.** `latest` and version ranges prefer a version with
+no build failure in scope over a newer one that failed anywhere (devbox
+picks one version for every system; a request with `?system=` is judged on
+that system alone). A failed version is still returned when nothing else
+matches, e.g. an exact pin. `/v2/pkg` carries `build_failed` per platform
+and per release (any platform), and nixsearch.com badges it ("build failed",
+or "build failed: <systems>" when only some failed) and warns on a release
+page or a resolve answer that failed.
+
 ### Reading the numbers
 
 - `commits.committed_at` is the **nixpkgs commit date**, not when the row

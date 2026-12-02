@@ -33,6 +33,7 @@ function pkg(overrides: Partial<ResultPackage> = {}): ResultPackage {
     homepage: "https://www.python.org",
     license: "PSF-2.0",
     broken: false,
+    buildFailed: false,
     insecure: false,
     prerelease: false,
     platforms: ["aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux", "riscv64-linux"],
@@ -206,6 +207,22 @@ describe("renderV2Pkg", () => {
       pkg({ system: "aarch64-linux", broken: true }),
     ]);
     expect(wholly.releases[0]!.broken).toBe(true);
+  });
+
+  test("a build failure on any attribute path flags the system it is on", () => {
+    // Only the first attribute path per system becomes a platform, but
+    // resolution skips the version if any of them failed, so the flag must too.
+    const rendered = renderV2Pkg([
+      pkg({ system: "x86_64-linux", attrPath: "python311" }),
+      pkg({ system: "x86_64-linux", attrPath: "python3", buildFailed: true }),
+      pkg({ system: "aarch64-linux" }),
+    ]);
+    const release = rendered.releases[0]!;
+    expect(release.platforms.map((p) => [p.system, p.attribute_path, p.build_failed])).toEqual([
+      ["x86_64-linux", "python311", true],
+      ["aarch64-linux", "python311", false],
+    ]);
+    expect(release.build_failed).toBe(true);
   });
 
   test("carries the version's prerelease flag onto the release", () => {

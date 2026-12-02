@@ -12,6 +12,7 @@ import type { V2Pkg, V2Platform, V2Release } from "../render";
 import { day, esc } from "./format";
 import { command, commitLink, page } from "./layout";
 import { pkgJson, pkgPath, releasePath, resolveJson } from "./links";
+import { buildFailedBadge, buildFailedNote } from "./buildFailed";
 
 export interface ReleasePageInput {
   pkg: V2Pkg;
@@ -26,6 +27,8 @@ export function renderReleasePage({ pkg, release, newer, older, origin }: Releas
   const badges: string[] = [];
   if (release.prerelease) badges.push(`<span class="badge pre">prerelease</span>`);
   if (release.broken) badges.push(`<span class="badge broken">broken</span>`);
+  const failed = buildFailedBadge(release);
+  if (failed !== "") badges.push(failed);
   if (release.insecure) badges.push(`<span class="badge broken">insecure</span>`);
 
   const body = `<div class="crumb"><a href="/">nixsearch</a> / pkg / <a href="${esc(pkgPath(pkg.name))}">${esc(pkg.name)}</a> / ${esc(release.version)}</div>
@@ -39,6 +42,7 @@ export function renderReleasePage({ pkg, release, newer, older, origin }: Releas
   ${release.outputs_summary === "" ? "" : `<span class="muted">outputs: ${esc(release.outputs_summary)}</span>`}
 </div>
 
+${release.build_failed ? `<p class="warn">${buildFailedNote(release)} <code>latest</code> and version ranges skip it when a matching version built.</p>` : ""}
 <h2>Pin this version</h2>
 ${renderPins(pkg.name, release)}
 
@@ -98,6 +102,9 @@ ${blocks.join("\n")}`;
 function renderPlatform(p: V2Platform): string {
   const flags: string[] = [];
   if (p.broken) flags.push(`<span class="badge broken">broken</span>`);
+  if (p.build_failed) {
+    flags.push(`<span class="badge broken" title="Hydra failed to build this version on this system (on at least one of its attribute paths); it is not in the binary cache">build failed</span>`);
+  }
   if (p.insecure) flags.push(`<span class="badge broken">insecure</span>`);
   const outputs = p.outputs
     .map(

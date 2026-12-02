@@ -75,6 +75,11 @@ export interface FixtureVersion {
    */
   seeded?: boolean;
   broken?: boolean;
+  /**
+   * Systems on which Hydra failed to build this version (build_failed_at is
+   * set, as check-builds writes it), or true for every system it exists on.
+   */
+  buildFailed?: true | string[];
 }
 
 export interface FixturePackage {
@@ -179,6 +184,10 @@ export async function seedPackage(db: SearchDb, fixture: FixturePackage): Promis
         metaName: `${fixture.name}-${v.version}`,
         program: fixture.program ?? fixture.name,
         broken: v.broken ?? false,
+        buildFailedAt:
+          v.buildFailed === true || (Array.isArray(v.buildFailed) && v.buildFailed.includes(system))
+            ? new Date(Date.UTC(2026, 0, 1))
+            : null,
         outputs: [{ name: "out", path: `/nix/store/${sha256Hex(ident).slice(0, 32)}-${ident}`, default: true }],
         contentHash: sha256Hex(ident),
       }).returning({ id: variants.id });

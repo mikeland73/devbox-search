@@ -345,6 +345,76 @@ describe("latest: the highest version still present in nixpkgs (#44)", () => {
     expect((await search({ phrase: "bar", version: "latest" }))[0]?.version).toBe("1.0");
   });
 
+  // check-builds marks a variant whose exact store path Hydra failed to
+  // build (#120). devbox picks one version for every system, so a version
+  // that failed anywhere yields to the newest one that built everywhere; it
+  // is still the answer when nothing else matches.
+  test("a version Hydra failed to build yields to the newest one that built (#120)", async () => {
+    await seedPackage(t.db, {
+      name: "hadolint",
+      versions: [
+        { version: "2.14.0", lastSeq: 2 },
+        { version: "2.15.1", commitSeq: 3, buildFailed: true },
+      ],
+    });
+
+    expect((await resolve({ name: "hadolint", version: "latest" }))[0]?.version).toBe("2.14.0");
+    expect((await search({ phrase: "hadolint", version: "latest" }))[0]?.version).toBe("2.14.0");
+    // Ranges prefer a version that built, too.
+    expect((await resolve({ name: "hadolint", version: "^2.14" }))[0]?.version).toBe("2.14.0");
+    expect((await resolve({ name: "hadolint", version: "2" }))[0]?.version).toBe("2.14.0");
+    // An exact pin is the only match: still resolved, flagged.
+    const pinned = await resolve({ name: "hadolint", version: "2.15.1" });
+    expect(pinned[0]?.version).toBe("2.15.1");
+    expect(pinned.every((p) => p.buildFailed)).toBe(true);
+  });
+
+  test("a failure on one system skips the version everywhere, unless another system is asked for", async () => {
+    await seedPackage(t.db, {
+      name: "attacut",
+      versions: [
+        { version: "1.0.0", lastSeq: 2 },
+        { version: "1.1.0", commitSeq: 3, buildFailed: ["aarch64-darwin"] },
+      ],
+    });
+
+    expect((await resolve({ name: "attacut", version: "latest" }))[0]?.version).toBe("1.0.0");
+    expect((await resolve({ name: "attacut", version: "latest", system: "aarch64-darwin" }))[0]?.version).toBe("1.0.0");
+    // Judged on the system asked for: it built on x86_64-linux.
+    expect((await resolve({ name: "attacut", version: "latest", system: "x86_64-linux" }))[0]?.version).toBe("1.1.0");
+  });
+
+  test("when every version failed to build, the newest is still the answer", async () => {
+    await seedPackage(t.db, {
+      name: "doomed",
+      versions: [
+        { version: "1.0.0", lastSeq: 2, buildFailed: true },
+        { version: "2.0.0", commitSeq: 3, buildFailed: true },
+      ],
+    });
+
+    expect((await resolve({ name: "doomed", version: "latest" }))[0]?.version).toBe("2.0.0");
+    expect((await resolve({ name: "doomed", version: ">=1" }))[0]?.version).toBe("2.0.0");
+  });
+
+  test("a range finds a failed only-match past many older healthy versions", async () => {
+    // semverBounds narrows by major only, so the candidate query returns
+    // every 1.x row; 300 healthy versions x 4 systems overflow its limit.
+    // Ordering those rows failed-last would push the one real match out.
+    await seedPackage(t.db, {
+      name: "crowded",
+      versions: [
+        ...Array.from({ length: 300 }, (_, i) => ({ version: `1.${i}.0`, lastSeq: 2 })),
+        { version: "1.300.0", commitSeq: 3, buildFailed: true as const },
+      ],
+    });
+
+    const [r] = await resolve({ name: "crowded", version: ">=1.300.0" });
+    expect(r?.version).toBe("1.300.0");
+    expect(r?.buildFailed).toBe(true);
+    expect((await resolve({ name: "crowded", version: "^1" }))[0]?.version).toBe("1.299.0");
+  });
+
   test("a version constraint still picks the highest match, present or not", async () => {
     // `go@1.22` must keep resolving to 1.22.12 after nixpkgs drops the
     // series: the constraint names the release line, so presence is moot.
