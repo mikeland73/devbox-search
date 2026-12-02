@@ -162,8 +162,10 @@ instead. Once everything is checked a run takes a minute.
 **What a mark changes.** `latest` and version ranges prefer a version with
 no build failure in scope over a newer one that failed anywhere (devbox
 picks one version for every system; a request with `?system=` is judged on
-that system alone). A failed version is still returned when nothing else
-matches, e.g. an exact pin. `/v2/pkg` carries `build_failed` per platform
+that system alone). A failed version is still returned when nothing better
+matches: an exact pin, a range whose matches all failed, or `latest` when
+the versions that built are marked broken (`latest` ranks "not broken"
+above "no build failure"). `/v2/pkg` carries `build_failed` per platform
 and per release (any platform), and nixsearch.com badges it ("build failed",
 or "build failed: <systems>" when only some failed) and warns on a release
 page or a resolve answer that failed.

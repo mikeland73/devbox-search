@@ -415,6 +415,30 @@ describe("latest: the highest version still present in nixpkgs (#44)", () => {
     expect((await resolve({ name: "crowded", version: "^1" }))[0]?.version).toBe("1.299.0");
   });
 
+  test("a range finds an older healthy match past many newer failed matches", async () => {
+    // 300 newer failed 2.x versions are 1200 variant rows and more than a
+    // page of versions: the healthy 2.0.0 is only seen if the candidate scan
+    // keeps going instead of settling for the newest failed match.
+    await seedPackage(t.db, {
+      name: "flaky",
+      versions: [
+        { version: "2.0.0", lastSeq: 2 },
+        ...Array.from({ length: 1100 }, (_, i) => ({
+          version: `2.${i + 1}.0`,
+          commitSeq: 3,
+          buildFailed: true as const,
+          systems: ["x86_64-linux"],
+        })),
+      ],
+    });
+
+    const [r] = await resolve({ name: "flaky", version: "^2" });
+    expect(r?.version).toBe("2.0.0");
+    expect(r?.buildFailed).toBe(false);
+    // With no healthy match the newest failed one still wins.
+    expect((await resolve({ name: "flaky", version: ">=2.1.0" }))[0]?.version).toBe("2.1100.0");
+  });
+
   test("a version constraint still picks the highest match, present or not", async () => {
     // `go@1.22` must keep resolving to 1.22.12 after nixpkgs drops the
     // series: the constraint names the release line, so presence is moot.

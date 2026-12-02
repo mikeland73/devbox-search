@@ -42,7 +42,7 @@ export function renderReleasePage({ pkg, release, newer, older, origin }: Releas
   ${release.outputs_summary === "" ? "" : `<span class="muted">outputs: ${esc(release.outputs_summary)}</span>`}
 </div>
 
-${release.build_failed ? `<p class="warn">${buildFailedNote(release)} <code>latest</code> and version ranges skip it when a matching version built.</p>` : ""}
+${release.build_failed ? `<p class="warn">${buildFailedNote(release)} <code>latest</code> and version ranges skip it for a matching version that built and isn’t marked broken.</p>` : ""}
 <h2>Pin this version</h2>
 ${renderPins(pkg.name, release)}
 
