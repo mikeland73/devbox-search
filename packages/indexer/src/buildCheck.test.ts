@@ -194,7 +194,7 @@ describe("hydraVerdict", () => {
 });
 
 describe("BuildChecker", () => {
-  const row = (overrides: Partial<{ importedAt: Date; outPath: string }> = {}) => ({
+  const row = (overrides: Partial<{ importedAt: Date; outPath: string; buildFailedAt: Date | null }> = {}) => ({
     id: 1,
     storeHash: HASH,
     outPath: overrides.outPath ?? OUT,
@@ -202,7 +202,7 @@ describe("BuildChecker", () => {
     system: "x86_64-linux",
     commitHash: "332be32d7d0c" + "0".repeat(28),
     importedAt: overrides.importedAt ?? new Date(0),
-    buildFailedAt: null,
+    buildFailedAt: overrides.buildFailedAt ?? null,
   });
 
   function checker(route: Route, listed: string[] | null = null) {
@@ -229,6 +229,19 @@ describe("BuildChecker", () => {
     const { c, h } = checker(cacheThen(200));
     expect(await c.check(row())).toBe("cached");
     expect(h.calls).toEqual([`https://cache.nixos.org/${HASH}.narinfo`]);
+  });
+
+  test("a mark stands while the path is still not built, without asking Hydra", async () => {
+    // Hydra's recent builds no longer include the failed one: no evidence
+    // either way, so the mark is kept rather than cleared.
+    const { c, h } = checker(cacheThen(404, hydraRoute([], {})), []);
+    expect(await c.check(row({ buildFailedAt: new Date(0) }))).toBe("failed");
+    expect(h.calls).toEqual([`https://cache.nixos.org/${HASH}.narinfo`]);
+  });
+
+  test("a mark is cleared once the path is cached", async () => {
+    const { c } = checker(cacheThen(200));
+    expect(await c.check(row({ buildFailedAt: new Date(0) }))).toBe("cached");
   });
 
   test("missing from the cache and failed on Hydra is a failure", async () => {
