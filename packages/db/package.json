@@ -25,17 +25,17 @@
     "migrate": "node dist/migrate.js"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.1",
+    "@neondatabase/serverless": "^1.2.2",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",
     "@devbox-search/core": "workspace:*"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.0",
-    "@types/node": "^26.6.6",
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }
