@@ -27,7 +27,7 @@
     "stream-json": "^3.9.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
+    "@electric-sql/pglite": "^0.6.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
