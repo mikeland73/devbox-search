@@ -31,8 +31,8 @@
     "@devbox-search/core": "workspace:*"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.2",
-    "@types/node": "^26.6.11",
+    "@electric-sql/pglite": "^0.6.3",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
     "typescript": "^6.0.3",
