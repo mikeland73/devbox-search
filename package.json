@@ -10,16 +10,13 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "lint": "eslint ."
+    "lint": "oxlint"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
-    "eslint": "^10.17.0",
-    "globals": "^17.15.0",
+    "oxlint": "^1.98.0",
     "pg": "^8.23.1",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0"
+    "typescript": "^7.1.2"
   },
   "type": "module"
 }
